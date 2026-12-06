@@ -1,0 +1,35 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-gothic-body), Georgia, serif;
+  --font-display: var(--font-gothic-display), var(--font-gothic-body), Georgia, serif;
+}
+
+:root {
+  color-scheme: light;
+}
+
+body {
+  font-family: var(--font-gothic-body), Georgia, serif;
+  background-color: #fdf2f8;
+  color: #4c0519;
+}
+
+.font-gothic-display {
+  font-family: var(--font-gothic-display), var(--font-gothic-body), Georgia, serif;
+}
+
+.polimi-sketch-backdrop {
+  background-image:
+    linear-gradient(
+      180deg,
+      rgba(253, 242, 248, 0.56) 0%,
+      rgba(255, 228, 230, 0.44) 50%,
+      rgba(251, 207, 232, 0.62) 100%
+    ),
+    url("/images/polimi-sketch.jpg");
+  background-size: cover;
+  background-position: center center;
+  background-repeat: no-repeat;
+  background-attachment: fixed;
+}
