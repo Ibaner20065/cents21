@@ -45,6 +45,8 @@ async function handleCron(request: Request) {
         status: outcome.status ?? null,
         discoveredCount: outcome.discoveredCount ?? 0,
         transitionsTriggered: outcome.transitionsTriggered ?? 0,
+        statusReportAttempted: outcome.statusReport?.attempted ?? false,
+        statusReportStatus: outcome.statusReport?.status ?? null,
       },
       { status: outcome.ok ? 200 : 503 }
     );

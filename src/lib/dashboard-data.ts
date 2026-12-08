@@ -1,6 +1,11 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { formatIsoToDdmmyyyy, getTodayIsoRome } from "./dates";
 import { getMonitoringConfig } from "./env";
+import {
+  ONE_TIME_STATUS_REPORT_ID,
+  type OneTimeReportStatus,
+  type StatusReportDeliveryRecord,
+} from "./status-report";
 import type {
   AvailabilityStatus,
   MonitoredDateRecord,
@@ -32,6 +37,16 @@ export interface PublicCalendarSnapshot {
   dates: DashboardDateItem[];
 }
 
+export interface OneTimeStatusReportSnapshot {
+  migrationApplied: boolean;
+  status: OneTimeReportStatus;
+  armedAt: string | null;
+  completedAt: string | null;
+  reportSummary: string | null;
+  deliveryResults: StatusReportDeliveryRecord[];
+  errorMessage: string | null;
+}
+
 export interface DashboardSnapshot extends PublicCalendarSnapshot {
   isTestingInterval: boolean;
   smsTestMode: boolean;
@@ -39,6 +54,7 @@ export interface DashboardSnapshot extends PublicCalendarSnapshot {
   lastAlertStatus: NotificationStatus | null;
   warningMessage: string | null;
   notificationWarning: string | null;
+  oneTimeStatusReport: OneTimeStatusReportSnapshot;
 }
 
 function buildPublicState(allRows: MonitoredDateRecord[]): PublicCalendarSnapshot {
@@ -178,6 +194,36 @@ export async function getDashboardSnapshot(
       "Some SMS alerts are queued for retry due to a temporary provider error.";
   }
 
+  const { data: reportRow, error: reportErr } = await supabase
+    .from("one_time_status_reports")
+    .select(
+      "status, armed_at, completed_at, report_summary, delivery_results, error_message"
+    )
+    .eq("id", ONE_TIME_STATUS_REPORT_ID)
+    .maybeSingle();
+
+  const oneTimeStatusReport: OneTimeStatusReportSnapshot = reportErr
+    ? {
+        migrationApplied: false,
+        status: "disarmed",
+        armedAt: null,
+        completedAt: null,
+        reportSummary: null,
+        deliveryResults: [],
+        errorMessage: null,
+      }
+    : {
+        migrationApplied: true,
+        status: (reportRow?.status as OneTimeReportStatus) ?? "disarmed",
+        armedAt: (reportRow?.armed_at as string | null) ?? null,
+        completedAt: (reportRow?.completed_at as string | null) ?? null,
+        reportSummary: (reportRow?.report_summary as string | null) ?? null,
+        deliveryResults: Array.isArray(reportRow?.delivery_results)
+          ? (reportRow.delivery_results as StatusReportDeliveryRecord[])
+          : [],
+        errorMessage: (reportRow?.error_message as string | null) ?? null,
+      };
+
   return {
     ...publicState,
     isTestingInterval: cfg.isTestingInterval,
@@ -188,5 +234,6 @@ export async function getDashboardSnapshot(
       null,
     warningMessage: errorRow?.last_error ?? null,
     notificationWarning,
+    oneTimeStatusReport,
   };
 }

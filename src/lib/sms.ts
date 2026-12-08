@@ -13,7 +13,15 @@ export interface SmsSendResult {
   providerResponse?: unknown;
 }
 
-export type SmsSender = (to: string, body: string) => Promise<SmsSendResult>;
+export interface SmsSendOptions {
+  suppressRecipientLog?: boolean;
+}
+
+export type SmsSender = (
+  to: string,
+  body: string,
+  options?: SmsSendOptions
+) => Promise<SmsSendResult>;
 
 interface Fast2SmsApiResponse {
   return?: boolean;
@@ -35,15 +43,22 @@ function sanitizeProviderMessage(msg: string | string[] | undefined): string {
 export function createFast2SmsSender(
   fetchImpl: typeof fetch = fetch
 ): SmsSender {
-  return async (to: string, body: string): Promise<SmsSendResult> => {
+  return async (
+    to: string,
+    body: string,
+    options?: SmsSendOptions
+  ): Promise<SmsSendResult> => {
     const { testMode } = getFast2SmsConfigSafe();
     const formattedNumber = formatPhoneForFast2Sms(to);
+    const recipientLogValue = options?.suppressRecipientLog
+      ? "redacted"
+      : maskPhoneNumber(to);
 
     if (!formattedNumber) {
       const errMsg =
         "Phone number is not a valid 10-digit Indian mobile number for Fast2SMS.";
       console.error("[fast2sms] invalid_recipient", {
-        recipient: maskPhoneNumber(to),
+        recipient: recipientLogValue,
         error: errMsg,
       });
       return {
@@ -64,7 +79,7 @@ export function createFast2SmsSender(
         message: "Suppressed because FAST2SMS_TEST_MODE or SAFE_TEST_MODE is true.",
       };
       console.info("[fast2sms] test_mode_skipped", {
-        recipient: maskPhoneNumber(to),
+        recipient: recipientLogValue,
         route,
         messageId,
       });
@@ -128,7 +143,7 @@ export function createFast2SmsSender(
       if (response.ok && payload?.return === true) {
         const messageId = payload.request_id || `fast2sms-${Date.now()}`;
         console.info("[fast2sms] delivery_succeeded", {
-          recipient: maskPhoneNumber(to),
+          recipient: recipientLogValue,
           httpStatus: response.status,
           route,
           requestId: messageId,
@@ -149,7 +164,7 @@ export function createFast2SmsSender(
       const errorMessage = `Fast2SMS error (${response.status}): ${providerDetail}`;
 
       console.error("[fast2sms] delivery_failed", {
-        recipient: maskPhoneNumber(to),
+        recipient: recipientLogValue,
         httpStatus: response.status,
         route,
         providerStatusCode: payload?.status_code ?? null,
@@ -167,7 +182,7 @@ export function createFast2SmsSender(
       const message =
         error instanceof Error ? error.message : "Fast2SMS network error";
       console.error("[fast2sms] request_exception", {
-        recipient: maskPhoneNumber(to),
+        recipient: recipientLogValue,
         error: message,
       });
       return {

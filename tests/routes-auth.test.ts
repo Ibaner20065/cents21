@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { POST as checkPost } from "../src/app/api/monitor/check/route";
 import { GET as statusGet } from "../src/app/api/monitor/status/route";
+import { POST as statusReportPost } from "../src/app/api/monitor/status-report/route";
 import { POST as togglePost } from "../src/app/api/monitor/toggle/route";
 import { POST as testNotifPost } from "../src/app/api/monitor/test-notification/route";
 
@@ -29,5 +30,14 @@ describe("Protected administrative API routes", () => {
       })
     );
     expect(resTestNotif.status).toBe(401);
+
+    const resStatusReport = await statusReportPost(
+      new Request("http://localhost/api/monitor/status-report", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "arm" }),
+      })
+    );
+    expect(resStatusReport.status).toBe(401);
   });
 });

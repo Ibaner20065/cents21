@@ -12,6 +12,10 @@ import {
   retryDueNotifications,
 } from "./notifications";
 import { sendAvailabilitySms, type SmsSender } from "./sms";
+import {
+  maybeSendOneTimeStatusReport,
+  type StatusReportExecutionResult,
+} from "./status-report";
 import type {
   AvailabilityStatus,
   CalendarFetchResult,
@@ -70,6 +74,7 @@ export interface MonitoringRunOutcome {
   discoveredCount?: number;
   transitionsTriggered?: number;
   transitionTriggered?: boolean;
+  statusReport?: StatusReportExecutionResult;
   errorMessage?: string;
 }
 
@@ -80,6 +85,7 @@ export async function runMonitoringCheck(params: {
   smsSender?: SmsSender;
   transientRetryDelayMs?: number;
   smsDelayMs?: number;
+  isProductionOverride?: boolean;
   nowMs?: number;
 }): Promise<MonitoringRunOutcome> {
   const cfg = getMonitoringConfig();
@@ -90,6 +96,7 @@ export async function runMonitoringCheck(params: {
     smsSender = sendAvailabilitySms,
     transientRetryDelayMs = 1500,
     smsDelayMs = cfg.smsSequenceDelayMs,
+    isProductionOverride,
     nowMs = Date.now(),
   } = params;
 
@@ -471,6 +478,15 @@ export async function runMonitoringCheck(params: {
       });
     }
 
+    const statusReport = await maybeSendOneTimeStatusReport({
+      supabase,
+      discoveredDates: discovery.dates,
+      source,
+      smsSender,
+      isProductionOverride,
+      nowMs,
+    });
+
     const overallStatus: AvailabilityStatus = discovery.dates.some(
       (d) => d.status === "AVAILABLE"
     )
@@ -487,6 +503,7 @@ export async function runMonitoringCheck(params: {
       discoveredCount: discovery.dates.length,
       transitionsTriggered,
       transitionTriggered: transitionsTriggered > 0,
+      statusReport,
     };
   } finally {
     await supabase.rpc("release_monitoring_lock", {

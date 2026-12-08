@@ -11,6 +11,7 @@ export interface MockDbState {
   monitoring_logs: Row[];
   availability_events: Row[];
   notification_logs: Row[];
+  one_time_status_reports: Row[];
   locks: Map<string, { holderId: string; expiresAt: number }>;
   failTable: string | null;
 }
@@ -27,6 +28,7 @@ export function createMockSupabase(initial?: Partial<MockDbState>): {
     monitoring_logs: initial?.monitoring_logs ?? [],
     availability_events: initial?.availability_events ?? [],
     notification_logs: initial?.notification_logs ?? [],
+    one_time_status_reports: initial?.one_time_status_reports ?? [],
     locks: initial?.locks ?? new Map(),
     failTable: initial?.failTable ?? null,
   };
@@ -39,6 +41,7 @@ export function createMockSupabase(initial?: Partial<MockDbState>): {
     if (name === "monitoring_logs") return state.monitoring_logs;
     if (name === "availability_events") return state.availability_events;
     if (name === "notification_logs") return state.notification_logs;
+    if (name === "one_time_status_reports") return state.one_time_status_reports;
     throw new Error(`Unknown mock table: ${name}`);
   }
 
@@ -254,6 +257,16 @@ export function createMockSupabase(initial?: Partial<MockDbState>): {
           state.locks.delete(key);
         }
         return { data: null, error: null };
+      }
+      if (fnName === "claim_one_time_status_report") {
+        const reportId = String(args.p_report_id);
+        const row = state.one_time_status_reports.find((r) => r.id === reportId);
+        if (!row || row.status !== "armed") {
+          return { data: false, error: null };
+        }
+        row.status = "in_progress";
+        row.started_at = new Date().toISOString();
+        return { data: true, error: null };
       }
       return { data: null, error: { message: `Unknown RPC: ${fnName}` } };
     },

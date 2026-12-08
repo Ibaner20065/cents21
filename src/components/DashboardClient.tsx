@@ -137,6 +137,34 @@ export function DashboardClient({
     }
   }
 
+  async function handleToggleStatusReport(action: "arm" | "disarm") {
+    setBusyAction("status-report");
+    setActionError(null);
+    try {
+      const res = await fetch("/api/monitor/status-report", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      if (res.status === 401) {
+        router.replace("/");
+        return;
+      }
+      const data = await res.json();
+      if (!res.ok) {
+        setActionError(data.error || "Unable to update status report test.");
+        return;
+      }
+      if (data.snapshot) {
+        setSnapshot(data.snapshot);
+      }
+    } catch {
+      setActionError("Network error while updating status report test.");
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   async function handleLogout() {
     setBusyAction("logout");
     try {
@@ -340,6 +368,92 @@ export function DashboardClient({
               )}
           </section>
         )}
+
+        <section className="rounded-2xl border border-pink-200/90 bg-pink-50/82 p-4 text-xs shadow-md shadow-pink-950/10 backdrop-blur-md">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="font-bold uppercase tracking-wider text-rose-700">
+                One-Time Scheduled Cron Status SMS
+              </p>
+              <p className="mt-1 text-rose-900">
+                State:{" "}
+                <span className="font-bold uppercase">
+                  {snapshot.oneTimeStatusReport.status.replace(/_/g, " ")}
+                </span>
+                {snapshot.oneTimeStatusReport.completedAt
+                  ? ` • Completed ${formatTimestamp(
+                      snapshot.oneTimeStatusReport.completedAt
+                    )}`
+                  : snapshot.oneTimeStatusReport.armedAt
+                  ? ` • Armed ${formatTimestamp(
+                      snapshot.oneTimeStatusReport.armedAt
+                    )}`
+                  : ""}
+              </p>
+            </div>
+
+            {snapshot.oneTimeStatusReport.migrationApplied ? (
+              snapshot.oneTimeStatusReport.status === "armed" ? (
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => handleToggleStatusReport("disarm")}
+                  className="rounded-xl border border-pink-300 bg-white/85 px-3 py-2 text-xs font-bold text-rose-900 transition hover:bg-pink-100 disabled:opacity-60"
+                >
+                  {busyAction === "status-report" ? "Updating..." : "Disarm"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={
+                    busyAction !== null ||
+                    snapshot.oneTimeStatusReport.status === "in_progress"
+                  }
+                  onClick={() => handleToggleStatusReport("arm")}
+                  className="rounded-xl bg-rose-600 px-3 py-2 text-xs font-bold text-pink-50 transition hover:bg-rose-700 disabled:opacity-60"
+                >
+                  {busyAction === "status-report"
+                    ? "Arming..."
+                    : "Arm Next Cron Status SMS"}
+                </button>
+              )
+            ) : (
+              <span className="rounded-lg bg-amber-100 px-2.5 py-1 font-bold text-amber-950">
+                Run migration 002 in Supabase first
+              </span>
+            )}
+          </div>
+
+          {snapshot.oneTimeStatusReport.errorMessage && (
+            <p className="mt-2 font-bold text-rose-900">
+              Error: {snapshot.oneTimeStatusReport.errorMessage}
+            </p>
+          )}
+
+          {snapshot.oneTimeStatusReport.deliveryResults.length > 0 && (
+            <ul className="mt-2 space-y-1">
+              {snapshot.oneTimeStatusReport.deliveryResults.map((res, idx) => (
+                <li
+                  key={`${res.label}-${idx}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white/70 px-2.5 py-1.5 text-rose-950"
+                >
+                  <span className="font-bold">{res.label}</span>
+                  <span>
+                    {res.ok
+                      ? `Sent (${res.messageId ?? "ok"})`
+                      : `Failed: ${res.errorMessage ?? "unknown error"}`}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {snapshot.oneTimeStatusReport.reportSummary && (
+            <pre className="mt-2 overflow-x-auto whitespace-pre-wrap rounded-lg bg-white/70 p-2.5 font-mono text-[11px] text-rose-950">
+              {snapshot.oneTimeStatusReport.reportSummary}
+            </pre>
+          )}
+        </section>
 
         <DatesList
           dates={snapshot.dates}
