@@ -268,6 +268,143 @@ export function createMockSupabase(initial?: Partial<MockDbState>): {
         row.started_at = new Date().toISOString();
         return { data: true, error: null };
       }
+      if (fnName === "claim_next_armed_status_report") {
+        const armedRows = state.one_time_status_reports
+          .filter((r) => r.status === "armed")
+          .sort((a, b) =>
+            String(a.armed_at ?? "").localeCompare(String(b.armed_at ?? ""))
+          );
+        const row = armedRows[0];
+        if (!row) {
+          return { data: [], error: null };
+        }
+        row.status = "in_progress";
+        row.started_at = new Date().toISOString();
+        return {
+          data: [
+            {
+              id: row.id,
+              generation: row.generation ?? 1,
+              idempotency_key: row.idempotency_key ?? null,
+            },
+          ],
+          error: null,
+        };
+      }
+      if (fnName === "consume_rate_limit") {
+        if (state.failTable === "otp_rate_limits") {
+          return { data: null, error: { message: "Simulated rate-limit RPC failure" } };
+        }
+        const key = String(args.p_key);
+        const maxRequests = Number(args.p_max_requests);
+        const windowSeconds = Number(args.p_window_seconds);
+        const nowMs = args.p_now ? Date.parse(String(args.p_now)) : Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+
+        let row = state.otp_rate_limits.find((r) => r.key === key);
+        if (!row) {
+          row = { key, window_start: nowIso, request_count: 1 };
+          state.otp_rate_limits.push(row);
+          return { data: [{ allowed: true, retry_after_seconds: 0, current_count: 1 }], error: null };
+        }
+
+        const startMs = Date.parse(String(row.window_start));
+        const elapsed = Math.floor((nowMs - startMs) / 1000);
+        if (!Number.isFinite(startMs) || elapsed >= windowSeconds || elapsed < 0) {
+          row.window_start = nowIso;
+          row.request_count = 1;
+          return { data: [{ allowed: true, retry_after_seconds: 0, current_count: 1 }], error: null };
+        }
+
+        const count = Number(row.request_count ?? 0);
+        if (count >= maxRequests) {
+          return {
+            data: [
+              {
+                allowed: false,
+                retry_after_seconds: Math.max(1, windowSeconds - elapsed),
+                current_count: count,
+              },
+            ],
+            error: null,
+          };
+        }
+        row.request_count = count + 1;
+        return {
+          data: [{ allowed: true, retry_after_seconds: 0, current_count: count + 1 }],
+          error: null,
+        };
+      }
+      if (fnName === "check_lockout_remaining") {
+        const key = String(args.p_key);
+        const maxAttempts = Number(args.p_max_attempts);
+        const lockoutSeconds = Number(args.p_lockout_seconds);
+        const nowMs = args.p_now ? Date.parse(String(args.p_now)) : Date.now();
+        const row = state.otp_rate_limits.find((r) => r.key === key);
+        if (!row || Number(row.request_count ?? 0) < maxAttempts) {
+          return { data: 0, error: null };
+        }
+        const startMs = Date.parse(String(row.window_start));
+        const elapsed = Math.floor((nowMs - startMs) / 1000);
+        if (!Number.isFinite(startMs) || elapsed >= lockoutSeconds || elapsed < 0) {
+          return { data: 0, error: null };
+        }
+        return { data: Math.max(1, lockoutSeconds - elapsed), error: null };
+      }
+      if (fnName === "record_failed_login_attempt") {
+        const key = String(args.p_key);
+        const maxAttempts = Number(args.p_max_attempts);
+        const lockoutSeconds = Number(args.p_lockout_seconds);
+        const nowMs = args.p_now ? Date.parse(String(args.p_now)) : Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+
+        let row = state.otp_rate_limits.find((r) => r.key === key);
+        if (!row) {
+          const locked = maxAttempts <= 1;
+          row = { key, window_start: nowIso, request_count: 1 };
+          state.otp_rate_limits.push(row);
+          return {
+            data: [{ locked, retry_after_seconds: locked ? lockoutSeconds : 0, attempts: 1 }],
+            error: null,
+          };
+        }
+
+        const startMs = Date.parse(String(row.window_start));
+        const elapsed = Math.floor((nowMs - startMs) / 1000);
+        if (!Number.isFinite(startMs) || elapsed >= lockoutSeconds || elapsed < 0) {
+          const locked = maxAttempts <= 1;
+          row.window_start = nowIso;
+          row.request_count = 1;
+          return {
+            data: [{ locked, retry_after_seconds: locked ? lockoutSeconds : 0, attempts: 1 }],
+            error: null,
+          };
+        }
+
+        const nextCount = Number(row.request_count ?? 0) + 1;
+        const locked = nextCount >= maxAttempts;
+        row.request_count = nextCount;
+        if (locked) {
+          row.window_start = nowIso;
+        }
+        return {
+          data: [{ locked, retry_after_seconds: locked ? lockoutSeconds : 0, attempts: nextCount }],
+          error: null,
+        };
+      }
+      if (fnName === "clear_failed_login_attempts") {
+        const key = String(args.p_key);
+        const nowMs = args.p_now ? Date.parse(String(args.p_now)) : Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        let row = state.otp_rate_limits.find((r) => r.key === key);
+        if (!row) {
+          state.otp_rate_limits.push({ key, window_start: nowIso, request_count: 0 });
+        } else {
+          row.window_start = nowIso;
+          row.request_count = 0;
+        }
+        return { data: null, error: null };
+      }
       return { data: null, error: { message: `Unknown RPC: ${fnName}` } };
     },
   };

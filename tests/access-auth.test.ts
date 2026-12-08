@@ -7,6 +7,7 @@ import {
   verifyPrivateAccessCode,
 } from "../src/lib/access-auth";
 import { normalizeToE164 } from "../src/lib/phone";
+import { checkRateLimit } from "../src/lib/rate-limit";
 import { createMockSupabase } from "./helpers/mock-supabase";
 
 describe("Phone allowlist + private access code authentication", () => {
@@ -209,5 +210,27 @@ describe("Phone allowlist + private access code authentication", () => {
     });
     expect(res.ok).toBe(false);
     expect(res.status).toBe(500);
+  });
+
+  it("enforces atomic rate limits under concurrent bursts and fails closed on DB error", async () => {
+    const { supabase } = createMockSupabase();
+
+    const burstResults = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        checkRateLimit(supabase, "burst_key", 4, 60, 5_000_000)
+      )
+    );
+
+    const allowedCount = burstResults.filter((r) => r.allowed).length;
+    const blockedCount = burstResults.filter((r) => !r.allowed).length;
+    expect(allowedCount).toBe(4);
+    expect(blockedCount).toBe(6);
+
+    const { supabase: failingSupabase } = createMockSupabase({
+      failTable: "otp_rate_limits",
+    });
+    await expect(
+      checkRateLimit(failingSupabase, "any_key", 5, 60, 5_000_000)
+    ).rejects.toThrow(/Rate limit check failed/);
   });
 });

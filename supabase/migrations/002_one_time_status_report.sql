@@ -44,4 +44,5 @@ $$;
 
 alter table public.one_time_status_reports enable row level security;
 revoke all on table public.one_time_status_reports from anon, authenticated;
-revoke all on function public.claim_one_time_status_report(text) from anon, authenticated;
+revoke all on function public.claim_one_time_status_report(text) from public, anon, authenticated;
+grant execute on function public.claim_one_time_status_report(text) to service_role;

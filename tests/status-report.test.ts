@@ -218,6 +218,8 @@ describe("One-time scheduled SMS status report", () => {
     expect(run1.ok).toBe(true);
     expect(run1.statusReport).toEqual({
       attempted: true,
+      reportId: "cent_home_status_report_v1",
+      generation: 1,
       status: "completed",
       sentCount: 2,
       failedCount: 0,

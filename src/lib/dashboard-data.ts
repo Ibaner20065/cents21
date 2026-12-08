@@ -2,7 +2,6 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { formatIsoToDdmmyyyy, getTodayIsoRome } from "./dates";
 import { getMonitoringConfig } from "./env";
 import {
-  ONE_TIME_STATUS_REPORT_ID,
   type OneTimeReportStatus,
   type StatusReportDeliveryRecord,
 } from "./status-report";
@@ -39,6 +38,8 @@ export interface PublicCalendarSnapshot {
 
 export interface OneTimeStatusReportSnapshot {
   migrationApplied: boolean;
+  id: string | null;
+  generation: number;
   status: OneTimeReportStatus;
   armedAt: string | null;
   completedAt: string | null;
@@ -48,6 +49,7 @@ export interface OneTimeStatusReportSnapshot {
 }
 
 export interface DashboardSnapshot extends PublicCalendarSnapshot {
+  isAdmin: boolean;
   isTestingInterval: boolean;
   smsTestMode: boolean;
   lastAlertTimestamp: string | null;
@@ -157,7 +159,8 @@ export async function getPublicCalendarSnapshot(
 }
 
 export async function getDashboardSnapshot(
-  supabase: SupabaseClient
+  supabase: SupabaseClient,
+  isAdmin = false
 ): Promise<DashboardSnapshot> {
   const cfg = getMonitoringConfig();
   const todayIso = getTodayIsoRome();
@@ -194,17 +197,22 @@ export async function getDashboardSnapshot(
       "Some SMS alerts are queued for retry due to a temporary provider error.";
   }
 
-  const { data: reportRow, error: reportErr } = await supabase
+  const { data: reportRows, error: reportErr } = await supabase
     .from("one_time_status_reports")
     .select(
-      "status, armed_at, completed_at, report_summary, delivery_results, error_message"
+      "id, generation, status, armed_at, completed_at, report_summary, delivery_results, error_message"
     )
-    .eq("id", ONE_TIME_STATUS_REPORT_ID)
-    .maybeSingle();
+    .order("generation", { ascending: false })
+    .order("updated_at", { ascending: false })
+    .limit(1);
+
+  const reportRow = reportRows?.[0];
 
   const oneTimeStatusReport: OneTimeStatusReportSnapshot = reportErr
     ? {
         migrationApplied: false,
+        id: null,
+        generation: 1,
         status: "disarmed",
         armedAt: null,
         completedAt: null,
@@ -214,6 +222,8 @@ export async function getDashboardSnapshot(
       }
     : {
         migrationApplied: true,
+        id: (reportRow?.id as string | null) ?? null,
+        generation: Number(reportRow?.generation ?? 1),
         status: (reportRow?.status as OneTimeReportStatus) ?? "disarmed",
         armedAt: (reportRow?.armed_at as string | null) ?? null,
         completedAt: (reportRow?.completed_at as string | null) ?? null,
@@ -226,6 +236,7 @@ export async function getDashboardSnapshot(
 
   return {
     ...publicState,
+    isAdmin,
     isTestingInterval: cfg.isTestingInterval,
     smsTestMode: cfg.safeTestMode,
     lastAlertTimestamp: latestEvent?.detected_at ?? null,

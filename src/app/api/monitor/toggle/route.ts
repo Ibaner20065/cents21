@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getAuthenticatedUser, isValidSameOriginRequest } from "@/lib/auth";
+import {
+  getAuthenticatedUser,
+  isPrivilegedAdmin,
+  isValidSameOriginRequest,
+} from "@/lib/auth";
 import { getDashboardSnapshot } from "@/lib/dashboard-data";
 import { getMonitoringConfig } from "@/lib/env";
 import { getSupabaseAdmin } from "@/lib/supabase";
@@ -54,7 +58,7 @@ export async function POST(request: Request) {
         .in("id", ids);
     }
 
-    const snapshot = await getDashboardSnapshot(supabase);
+    const snapshot = await getDashboardSnapshot(supabase, isPrivilegedAdmin(user));
     return NextResponse.json({ snapshot });
   } catch {
     return NextResponse.json(

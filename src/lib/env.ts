@@ -1,6 +1,9 @@
 const DEFAULT_CALENDAR_URL =
   "https://testcisia.it/calendario.php?tolc=cents&l=gb&lingua=inglese";
 
+const MIN_SESSION_SECRET_LENGTH = 32;
+const MIN_SESSION_SECRET_UNIQUE_CHARS = 10;
+
 function readRequired(name: string): string {
   const value = process.env[name]?.trim();
   if (!value) {
@@ -15,6 +18,29 @@ function readInt(name: string, fallback: number, min = 0): number {
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isFinite(parsed) || parsed < min) return fallback;
   return parsed;
+}
+
+export function validateSessionSecretStrength(secret: string): void {
+  if (secret.length < MIN_SESSION_SECRET_LENGTH) {
+    throw new Error(
+      `SESSION_SECRET must be at least ${MIN_SESSION_SECRET_LENGTH} characters long.`
+    );
+  }
+  const uniqueChars = new Set(secret).size;
+  if (uniqueChars < MIN_SESSION_SECRET_UNIQUE_CHARS) {
+    throw new Error(
+      "SESSION_SECRET does not meet minimum character diversity requirements."
+    );
+  }
+  const lower = secret.toLowerCase();
+  if (
+    lower.includes("changeme") ||
+    lower.includes("change-me") ||
+    lower.includes("placeholder") ||
+    lower.includes("your-secret")
+  ) {
+    throw new Error("SESSION_SECRET must not use a placeholder value.");
+  }
 }
 
 export function getSupabaseConfig() {
@@ -35,9 +61,9 @@ export function getFast2SmsConfig() {
 }
 
 export function getAuthSecrets() {
-  return {
-    sessionSecret: readRequired("SESSION_SECRET"),
-  };
+  const sessionSecret = readRequired("SESSION_SECRET");
+  validateSessionSecretStrength(sessionSecret);
+  return { sessionSecret };
 }
 
 export function getLoginAccessConfig() {

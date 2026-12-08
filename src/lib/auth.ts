@@ -1,15 +1,18 @@
 import crypto from "node:crypto";
 import { SignJWT, jwtVerify } from "jose";
 import { cookies } from "next/headers";
-import { getAuthSecrets } from "./env";
+import { getAdminPhoneAllowlist, getAuthSecrets } from "./env";
 import { getSupabaseAdmin } from "./supabase";
 
 export const SESSION_COOKIE_NAME = "cent_session";
-const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 30; // 30 days
+export const SESSION_MAX_AGE_SECONDS = 60 * 60 * 24 * 7; // 7 days
+
+export type UserRole = "admin" | "viewer";
 
 export interface SessionPayload {
   userId: string;
   phoneNumber: string;
+  role: UserRole;
 }
 
 function getJwtKey(): Uint8Array {
@@ -17,9 +20,10 @@ function getJwtKey(): Uint8Array {
   return new TextEncoder().encode(sessionSecret);
 }
 
-export async function createSessionToken(
-  payload: SessionPayload
-): Promise<string> {
+export async function createSessionToken(payload: {
+  userId: string;
+  phoneNumber: string;
+}): Promise<string> {
   return new SignJWT({ phone: payload.phoneNumber })
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(payload.userId)
@@ -30,7 +34,7 @@ export async function createSessionToken(
 
 export async function verifySessionToken(
   token: string
-): Promise<SessionPayload | null> {
+): Promise<{ userId: string; phoneNumber: string } | null> {
   try {
     const { payload } = await jwtVerify(token, getJwtKey(), {
       algorithms: ["HS256"],
@@ -100,7 +104,7 @@ export async function getAuthenticatedUser(
   const supabase = getSupabaseAdmin();
   const { data, error } = await supabase
     .from("authorized_users")
-    .select("id, phone_number, is_active")
+    .select("id, phone_number, is_active, role")
     .eq("id", decoded.userId)
     .eq("phone_number", decoded.phoneNumber)
     .eq("is_active", true)
@@ -110,7 +114,24 @@ export async function getAuthenticatedUser(
     return null;
   }
 
-  return { userId: data.id, phoneNumber: data.phone_number };
+  const role: UserRole = data.role === "admin" ? "admin" : "viewer";
+  return {
+    userId: data.id as string,
+    phoneNumber: data.phone_number as string,
+    role,
+  };
+}
+
+/**
+ * Checks whether an authenticated user has privileged operator permissions
+ * via ADMIN_PHONE_NUMBERS allowlist (when set) or database admin role.
+ */
+export function isPrivilegedAdmin(user: SessionPayload): boolean {
+  const allowlist = getAdminPhoneAllowlist();
+  if (allowlist) {
+    return allowlist.includes(user.phoneNumber);
+  }
+  return user.role === "admin";
 }
 
 /**
@@ -132,8 +153,9 @@ export function verifySecretHeader(
  */
 export function isValidSameOriginRequest(request: Request): boolean {
   const origin = request.headers.get("origin");
-  if (!origin) return true; // Non-browser or same-origin navigation without Origin header
-  const host = request.headers.get("x-forwarded-host") || request.headers.get("host");
+  if (!origin) return true;
+  const host =
+    request.headers.get("x-forwarded-host") || request.headers.get("host");
   if (!host) return false;
   try {
     const originUrl = new URL(origin);

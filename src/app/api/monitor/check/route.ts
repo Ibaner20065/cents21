@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
-import { getAuthenticatedUser, isValidSameOriginRequest } from "@/lib/auth";
+import {
+  getAuthenticatedUser,
+  isPrivilegedAdmin,
+  isValidSameOriginRequest,
+} from "@/lib/auth";
 import { getDashboardSnapshot } from "@/lib/dashboard-data";
 import { runMonitoringCheck } from "@/lib/monitoring-engine";
 import { getSupabaseAdmin } from "@/lib/supabase";
@@ -20,7 +24,7 @@ export async function POST(request: Request) {
       supabase,
       source: "manual",
     });
-    const snapshot = await getDashboardSnapshot(supabase);
+    const snapshot = await getDashboardSnapshot(supabase, isPrivilegedAdmin(user));
     return NextResponse.json({ outcome, snapshot });
   } catch {
     return NextResponse.json(

@@ -22,6 +22,8 @@ export interface StatusReportDeliveryRecord {
 
 export interface OneTimeStatusReportRecord {
   id: string;
+  generation: number;
+  idempotency_key: string | null;
   status: OneTimeReportStatus;
   armed_at: string | null;
   started_at: string | null;
@@ -90,6 +92,8 @@ export function buildCentHomeStatusReportSms(
 export interface StatusReportExecutionResult {
   attempted: boolean;
   reason?: string;
+  reportId?: string;
+  generation?: number;
   status?: "completed" | "failed";
   sentCount?: number;
   failedCount?: number;
@@ -99,7 +103,7 @@ export interface StatusReportExecutionResult {
  * Sends a single one-time status SMS per active authorized user ONLY when:
  * - triggered by a scheduled cron run (source === "cron")
  * - running in production (unless overridden in automated tests)
- * - the one-time report row in Supabase is explicitly 'armed' (claimed atomically)
+ * - an armed generation exists in Supabase and is atomically claimed via RPC
  */
 export async function maybeSendOneTimeStatusReport(params: {
   supabase: SupabaseClient;
@@ -127,28 +131,30 @@ export async function maybeSendOneTimeStatusReport(params: {
     return { attempted: false, reason: "not_production" };
   }
 
-  const { data: claimed, error: claimErr } = await supabase.rpc(
-    "claim_one_time_status_report",
-    { p_report_id: ONE_TIME_STATUS_REPORT_ID }
+  const { data: claimedRows, error: claimErr } = await supabase.rpc(
+    "claim_next_armed_status_report"
   );
 
   if (claimErr) {
     console.info("[status-report] claim_unavailable", {
-      reportId: ONE_TIME_STATUS_REPORT_ID,
       reason: "table_or_rpc_unavailable",
     });
     return { attempted: false, reason: "rpc_unavailable" };
   }
 
-  if (!claimed) {
+  const claimed = Array.isArray(claimedRows) ? claimedRows[0] : claimedRows;
+  if (!claimed || typeof claimed.id !== "string") {
     return { attempted: false, reason: "not_armed_or_already_completed" };
   }
 
+  const reportId = claimed.id;
+  const generation = Number(claimed.generation ?? 1);
   const nowIso = new Date(nowMs).toISOString();
   const reportBody = buildCentHomeStatusReportSms(discoveredDates);
 
   console.info("[status-report] generated", {
-    reportId: ONE_TIME_STATUS_REPORT_ID,
+    reportId,
+    generation,
     upcomingDatesCount: discoveredDates.length,
     anyAvailable: discoveredDates.some((d) => d.status === "AVAILABLE"),
   });
@@ -164,7 +170,6 @@ export async function maybeSendOneTimeStatusReport(params: {
       throw new Error(`Failed to query authorized_users: ${usersErr.message}`);
     }
 
-    // Deduplicate phone numbers while preserving order so each user gets exactly 1 SMS.
     const seenPhones = new Set<string>();
     const recipients: Array<{ phone: string; label: string }> = [];
     for (const u of users ?? []) {
@@ -183,7 +188,8 @@ export async function maybeSendOneTimeStatusReport(params: {
     if (recipients.length === 0) {
       const errMsg = "No active authorized recipients found.";
       console.error("[status-report] delivery_failed", {
-        reportId: ONE_TIME_STATUS_REPORT_ID,
+        reportId,
+        generation,
         error: errMsg,
       });
       await supabase
@@ -196,9 +202,11 @@ export async function maybeSendOneTimeStatusReport(params: {
           error_message: errMsg,
           updated_at: nowIso,
         })
-        .eq("id", ONE_TIME_STATUS_REPORT_ID);
+        .eq("id", reportId);
       return {
         attempted: true,
+        reportId,
+        generation,
         status: "failed",
         sentCount: 0,
         failedCount: 0,
@@ -218,7 +226,8 @@ export async function maybeSendOneTimeStatusReport(params: {
       if (res.ok) {
         sentCount += 1;
         console.info("[status-report] delivery_succeeded", {
-          reportId: ONE_TIME_STATUS_REPORT_ID,
+          reportId,
+          generation,
           recipientIndex: i + 1,
           label: recipient.label,
           statusCode: res.statusCode ?? null,
@@ -227,7 +236,8 @@ export async function maybeSendOneTimeStatusReport(params: {
       } else {
         failedCount += 1;
         console.error("[status-report] delivery_failed", {
-          reportId: ONE_TIME_STATUS_REPORT_ID,
+          reportId,
+          generation,
           recipientIndex: i + 1,
           label: recipient.label,
           statusCode: res.statusCode ?? null,
@@ -264,10 +274,12 @@ export async function maybeSendOneTimeStatusReport(params: {
         error_message: combinedError,
         updated_at: new Date().toISOString(),
       })
-      .eq("id", ONE_TIME_STATUS_REPORT_ID);
+      .eq("id", reportId);
 
     return {
       attempted: true,
+      reportId,
+      generation,
       status: finalStatus,
       sentCount,
       failedCount,
@@ -276,7 +288,8 @@ export async function maybeSendOneTimeStatusReport(params: {
     const errMsg =
       error instanceof Error ? error.message : "Status report execution failed";
     console.error("[status-report] execution_error", {
-      reportId: ONE_TIME_STATUS_REPORT_ID,
+      reportId,
+      generation,
       error: errMsg,
     });
     await supabase
@@ -288,9 +301,11 @@ export async function maybeSendOneTimeStatusReport(params: {
         error_message: errMsg,
         updated_at: new Date().toISOString(),
       })
-      .eq("id", ONE_TIME_STATUS_REPORT_ID);
+      .eq("id", reportId);
     return {
       attempted: true,
+      reportId,
+      generation,
       status: "failed",
       sentCount: 0,
       failedCount: 1,

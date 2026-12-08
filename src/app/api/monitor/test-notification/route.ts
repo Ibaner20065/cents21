@@ -2,10 +2,11 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
   getAuthenticatedUser,
+  isPrivilegedAdmin,
   isValidSameOriginRequest,
   verifySecretHeader,
 } from "@/lib/auth";
-import { getAdminPhoneAllowlist, getCronSecret } from "@/lib/env";
+import { getCronSecret } from "@/lib/env";
 import { checkRateLimit } from "@/lib/rate-limit";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { dispatchManualTestNotification } from "@/lib/test-notification";
@@ -53,8 +54,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const adminAllowlist = getAdminPhoneAllowlist();
-    if (adminAllowlist && !adminAllowlist.includes(user.phoneNumber)) {
+    if (!isPrivilegedAdmin(user)) {
       return NextResponse.json(
         { error: "Admin authorization required." },
         { status: 403 }

@@ -49,31 +49,18 @@ async function getLockoutRemainingSeconds(
   lockoutSeconds: number,
   nowMs: number
 ): Promise<number> {
-  const { data, error } = await supabase
-    .from("otp_rate_limits")
-    .select("window_start, request_count")
-    .eq("key", key)
-    .maybeSingle();
+  const { data, error } = await supabase.rpc("check_lockout_remaining", {
+    p_key: key,
+    p_max_attempts: maxFailedAttempts,
+    p_lockout_seconds: lockoutSeconds,
+    p_now: new Date(nowMs).toISOString(),
+  });
 
   if (error) {
     throw new Error(`Lockout state lookup failed: ${error.message}`);
   }
 
-  if (!data || data.request_count < maxFailedAttempts) {
-    return 0;
-  }
-
-  const startMs = Date.parse(data.window_start);
-  if (!Number.isFinite(startMs)) {
-    return 0;
-  }
-
-  const elapsedSeconds = Math.floor((nowMs - startMs) / 1000);
-  if (elapsedSeconds >= lockoutSeconds) {
-    return 0;
-  }
-
-  return Math.max(1, lockoutSeconds - elapsedSeconds);
+  return Math.max(0, Number(data ?? 0));
 }
 
 async function recordFailedAttempt(
@@ -83,61 +70,25 @@ async function recordFailedAttempt(
   lockoutSeconds: number,
   nowMs: number
 ): Promise<{ locked: boolean; retryAfterSeconds: number }> {
-  const { data: existing, error } = await supabase
-    .from("otp_rate_limits")
-    .select("key, window_start, request_count")
-    .eq("key", key)
-    .maybeSingle();
+  const { data, error } = await supabase.rpc("record_failed_login_attempt", {
+    p_key: key,
+    p_max_attempts: maxFailedAttempts,
+    p_lockout_seconds: lockoutSeconds,
+    p_now: new Date(nowMs).toISOString(),
+  });
 
   if (error) {
     throw new Error(`Failed attempt update failed: ${error.message}`);
   }
 
-  const nowIso = new Date(nowMs).toISOString();
-
-  if (!existing) {
-    await supabase.from("otp_rate_limits").insert({
-      key,
-      window_start: nowIso,
-      request_count: 1,
-    });
-    const locked = maxFailedAttempts <= 1;
-    return {
-      locked,
-      retryAfterSeconds: locked ? lockoutSeconds : 0,
-    };
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row || typeof row.locked !== "boolean") {
+    throw new Error("Failed attempt update returned an invalid response.");
   }
-
-  const startMs = Date.parse(existing.window_start);
-  const elapsedSeconds = Math.floor((nowMs - startMs) / 1000);
-
-  if (!Number.isFinite(startMs) || elapsedSeconds >= lockoutSeconds) {
-    await supabase
-      .from("otp_rate_limits")
-      .update({ window_start: nowIso, request_count: 1 })
-      .eq("key", key);
-    const locked = maxFailedAttempts <= 1;
-    return {
-      locked,
-      retryAfterSeconds: locked ? lockoutSeconds : 0,
-    };
-  }
-
-  const nextCount = existing.request_count + 1;
-  const reachedLockout = nextCount >= maxFailedAttempts;
-
-  await supabase
-    .from("otp_rate_limits")
-    .update({
-      request_count: nextCount,
-      // Anchor the lockout duration to the moment the threshold is reached.
-      ...(reachedLockout ? { window_start: nowIso } : {}),
-    })
-    .eq("key", key);
 
   return {
-    locked: reachedLockout,
-    retryAfterSeconds: reachedLockout ? lockoutSeconds : 0,
+    locked: row.locked,
+    retryAfterSeconds: Number(row.retry_after_seconds ?? 0),
   };
 }
 
@@ -146,16 +97,14 @@ async function clearFailedAttempts(
   key: string,
   nowMs: number
 ): Promise<void> {
-  await supabase
-    .from("otp_rate_limits")
-    .upsert(
-      {
-        key,
-        window_start: new Date(nowMs).toISOString(),
-        request_count: 0,
-      },
-      { onConflict: "key" }
-    );
+  const { error } = await supabase.rpc("clear_failed_login_attempts", {
+    p_key: key,
+    p_now: new Date(nowMs).toISOString(),
+  });
+
+  if (error) {
+    throw new Error(`Failed to clear login attempts: ${error.message}`);
+  }
 }
 
 export interface AccessLoginResult {
@@ -185,7 +134,7 @@ export async function authenticateWithAccessCode(params: {
     };
   }
 
-  // 1. Fixed-window rate limit per IP and normalized phone number.
+  // 1. Atomic fixed-window rate limit per IP and normalized phone number.
   const ipLimit = await checkRateLimit(
     supabase,
     `login_ip:${clientIp}`,

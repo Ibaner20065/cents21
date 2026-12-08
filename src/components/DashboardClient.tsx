@@ -137,7 +137,9 @@ export function DashboardClient({
     }
   }
 
-  async function handleToggleStatusReport(action: "arm" | "disarm") {
+  async function handleToggleStatusReport(
+    action: "arm" | "disarm" | "create_generation"
+  ) {
     setBusyAction("status-report");
     setActionError(null);
     try {
@@ -308,14 +310,16 @@ export function DashboardClient({
               : "Resume Monitoring"}
           </button>
 
-          <button
-            type="button"
-            disabled={busyAction !== null}
-            onClick={handleSendTestSms}
-            className="flex-1 rounded-xl border border-pink-400 bg-white/80 px-4 py-3 text-sm font-bold tracking-wider text-rose-900 shadow-sm backdrop-blur-md transition hover:bg-pink-100/90 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {busyAction === "test-sms" ? "Sending Test SMS..." : "Send Test SMS"}
-          </button>
+          {snapshot.isAdmin && (
+            <button
+              type="button"
+              disabled={busyAction !== null}
+              onClick={handleSendTestSms}
+              className="flex-1 rounded-xl border border-pink-400 bg-white/80 px-4 py-3 text-sm font-bold tracking-wider text-rose-900 shadow-sm backdrop-blur-md transition hover:bg-pink-100/90 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {busyAction === "test-sms" ? "Sending Test SMS..." : "Send Test SMS"}
+            </button>
+          )}
 
           <button
             type="button"
@@ -392,7 +396,11 @@ export function DashboardClient({
               </p>
             </div>
 
-            {snapshot.oneTimeStatusReport.migrationApplied ? (
+            {!snapshot.isAdmin ? (
+              <span className="rounded-lg bg-pink-100 px-2.5 py-1 font-bold text-rose-800">
+                Admin role required
+              </span>
+            ) : snapshot.oneTimeStatusReport.migrationApplied ? (
               snapshot.oneTimeStatusReport.status === "armed" ? (
                 <button
                   type="button"
@@ -401,6 +409,17 @@ export function DashboardClient({
                   className="rounded-xl border border-pink-300 bg-white/85 px-3 py-2 text-xs font-bold text-rose-900 transition hover:bg-pink-100 disabled:opacity-60"
                 >
                   {busyAction === "status-report" ? "Updating..." : "Disarm"}
+                </button>
+              ) : snapshot.oneTimeStatusReport.status === "completed" ? (
+                <button
+                  type="button"
+                  disabled={busyAction !== null}
+                  onClick={() => handleToggleStatusReport("create_generation")}
+                  className="rounded-xl border border-rose-400 bg-white/85 px-3 py-2 text-xs font-bold text-rose-900 transition hover:bg-pink-100 disabled:opacity-60"
+                >
+                  {busyAction === "status-report"
+                    ? "Creating..."
+                    : "New Status SMS Generation"}
                 </button>
               ) : (
                 <button
@@ -419,7 +438,7 @@ export function DashboardClient({
               )
             ) : (
               <span className="rounded-lg bg-amber-100 px-2.5 py-1 font-bold text-amber-950">
-                Run migration 002 in Supabase first
+                Run migrations 002 &amp; 003 in Supabase first
               </span>
             )}
           </div>

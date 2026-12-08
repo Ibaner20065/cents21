@@ -201,4 +201,7 @@ alter table public.notification_logs enable row level security;
 alter table public.monitoring_locks enable row level security;
 
 revoke all on all tables in schema public from anon, authenticated;
-revoke all on all functions in schema public from anon, authenticated;
+revoke all on all functions in schema public from public, anon, authenticated;
+grant execute on function public.acquire_monitoring_lock(text, text, integer) to service_role;
+grant execute on function public.release_monitoring_lock(text, text) to service_role;
+grant execute on function public.touch_updated_at() to service_role;

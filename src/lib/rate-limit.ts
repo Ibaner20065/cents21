@@ -6,8 +6,8 @@ export interface RateLimitResult {
 }
 
 /**
- * Fixed-window rate limiter backed by Supabase PostgreSQL so limits hold
- * across Vercel serverless invocations.
+ * Atomic fixed-window rate limiter backed by PostgreSQL RPC (`consume_rate_limit`).
+ * Fails closed on any database/RPC error.
  */
 export async function checkRateLimit(
   supabase: SupabaseClient,
@@ -16,51 +16,24 @@ export async function checkRateLimit(
   windowSeconds: number,
   nowMs: number = Date.now()
 ): Promise<RateLimitResult> {
-  const { data: existing, error } = await supabase
-    .from("otp_rate_limits")
-    .select("key, window_start, request_count")
-    .eq("key", key)
-    .maybeSingle();
+  const { data, error } = await supabase.rpc("consume_rate_limit", {
+    p_key: key,
+    p_max_requests: maxRequests,
+    p_window_seconds: windowSeconds,
+    p_now: new Date(nowMs).toISOString(),
+  });
 
   if (error) {
-    // Fail closed on unexpected rate-limit lookup errors?
-    // Wait: if DB is unavailable, OTP flow cannot proceed anyway.
     throw new Error(`Rate limit check failed: ${error.message}`);
   }
 
-  const nowIso = new Date(nowMs).toISOString();
-
-  if (!existing) {
-    await supabase.from("otp_rate_limits").insert({
-      key,
-      window_start: nowIso,
-      request_count: 1,
-    });
-    return { allowed: true, retryAfterSeconds: 0 };
+  const row = Array.isArray(data) ? data[0] : data;
+  if (!row || typeof row.allowed !== "boolean") {
+    throw new Error("Rate limit check returned an invalid response.");
   }
 
-  const windowStartMs = Date.parse(existing.window_start);
-  const elapsedSeconds = Math.floor((nowMs - windowStartMs) / 1000);
-
-  if (!Number.isFinite(windowStartMs) || elapsedSeconds >= windowSeconds) {
-    await supabase
-      .from("otp_rate_limits")
-      .update({ window_start: nowIso, request_count: 1 })
-      .eq("key", key);
-    return { allowed: true, retryAfterSeconds: 0 };
-  }
-
-  if (existing.request_count >= maxRequests) {
-    return {
-      allowed: false,
-      retryAfterSeconds: Math.max(1, windowSeconds - elapsedSeconds),
-    };
-  }
-
-  await supabase
-    .from("otp_rate_limits")
-    .update({ request_count: existing.request_count + 1 })
-    .eq("key", key);
-
-  return { allowed: true, retryAfterSeconds: 0 };
+  return {
+    allowed: row.allowed,
+    retryAfterSeconds: Number(row.retry_after_seconds ?? 0),
+  };
 }

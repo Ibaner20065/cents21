@@ -18,8 +18,11 @@ Private, mobile-first Next.js application that automatically discovers and monit
 ## 2. Supabase Setup
 
 1. Create a Supabase project.
-2. Open the **SQL Editor** and run [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql).
-3. Add your authorized Indian phone numbers (E.164 format, e.g. `+919876543210`) using [`supabase/seed.example.sql`](supabase/seed.example.sql) (`monitored_dates` rows are populated automatically on calendar checks).
+2. Open the **SQL Editor** and run the migrations in order:
+   - [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql)
+   - [`supabase/migrations/002_one_time_status_report.sql`](supabase/migrations/002_one_time_status_report.sql)
+   - [`supabase/migrations/003_security_hardening.sql`](supabase/migrations/003_security_hardening.sql)
+3. Add your authorized Indian phone numbers (E.164 format, e.g. `+919876543210`) using [`supabase/seed.example.sql`](supabase/seed.example.sql), assigning `role = 'admin'` to the operator account (`monitored_dates` rows are populated automatically on calendar checks).
 
 ## 3. Fast2SMS Alerts Setup
 
