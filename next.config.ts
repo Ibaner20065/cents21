@@ -31,6 +31,11 @@ export function buildSecurityHeaders(isProduction: boolean) {
   ];
 }
 
+export const PRIVATE_NOINDEX_HEADER = {
+  key: "X-Robots-Tag",
+  value: "noindex, nofollow",
+};
+
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   outputFileTracingRoot: path.resolve(__dirname),
@@ -39,6 +44,14 @@ const nextConfig: NextConfig = {
       {
         source: "/:path*",
         headers: buildSecurityHeaders(process.env.NODE_ENV === "production"),
+      },
+      {
+        source: "/dashboard/:path*",
+        headers: [PRIVATE_NOINDEX_HEADER],
+      },
+      {
+        source: "/api/:path*",
+        headers: [PRIVATE_NOINDEX_HEADER],
       },
     ];
   },

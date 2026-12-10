@@ -1,7 +1,11 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { buildSecurityHeaders } from "../next.config";
+import nextConfig, {
+  buildSecurityHeaders,
+  PRIVATE_NOINDEX_HEADER,
+} from "../next.config";
+import robots from "../src/app/robots";
 import {
   getSessionCookieOptions,
   isPrivilegedAdmin,
@@ -72,6 +76,43 @@ describe("Security hardening audit controls", () => {
     expect(csp).toContain("frame-ancestors 'none'");
     expect(csp).toContain("object-src 'none'");
     expect(csp).not.toContain("'unsafe-eval'");
+  });
+
+  it("allows indexing on public homepage while keeping private dashboard and API routes noindex", async () => {
+    const layoutSrc = readFileSync(
+      path.join(process.cwd(), "src/app/layout.tsx"),
+      "utf8"
+    );
+    const homePageSrc = readFileSync(
+      path.join(process.cwd(), "src/app/page.tsx"),
+      "utf8"
+    );
+    const dashboardPageSrc = readFileSync(
+      path.join(process.cwd(), "src/app/dashboard/page.tsx"),
+      "utf8"
+    );
+
+    expect(layoutSrc).toContain("index: false, follow: false");
+    expect(homePageSrc).toMatch(/robots:\s*\{\s*index:\s*true,\s*follow:\s*true/s);
+    expect(dashboardPageSrc).toMatch(
+      /robots:\s*\{\s*index:\s*false,\s*follow:\s*false/s
+    );
+
+    const robotsRules = robots();
+    expect(robotsRules.rules).toMatchObject({
+      userAgent: "*",
+      allow: ["/", "/google88e825ba461d2bb7.html"],
+      disallow: ["/dashboard", "/api/"],
+    });
+
+    const headerRules = await nextConfig.headers!();
+    const dashboardRule = headerRules.find((r) => r.source === "/dashboard/:path*");
+    const apiRule = headerRules.find((r) => r.source === "/api/:path*");
+    const rootRule = headerRules.find((r) => r.source === "/:path*");
+
+    expect(dashboardRule?.headers).toContainEqual(PRIVATE_NOINDEX_HEADER);
+    expect(apiRule?.headers).toContainEqual(PRIVATE_NOINDEX_HEADER);
+    expect(rootRule?.headers.some((h) => h.key === "X-Robots-Tag")).toBe(false);
   });
 
   it("enforces admin role/allowlist for arming, blocks re-arming completed reports, and limits new generations", async () => {
