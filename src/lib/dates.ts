@@ -1,6 +1,20 @@
 const DDMMYYYY_RE = /^(\d{2})\/(\d{2})\/(\d{4})$/;
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
+export const MONITORED_DATE_START_ISO = "2027-01-12";
+export const MONITORED_DATE_END_ISO = "2027-01-31";
+
+/**
+ * Returns true only for exam dates from 12/01/2027 through 31/01/2027 (inclusive).
+ */
+export function isWithinMonitoredDateRange(dateIso: string): boolean {
+  return (
+    ISO_DATE_RE.test(dateIso) &&
+    dateIso >= MONITORED_DATE_START_ISO &&
+    dateIso <= MONITORED_DATE_END_ISO
+  );
+}
+
 function isValidCalendarDate(year: number, month: number, day: number): boolean {
   if (month < 1 || month > 12 || day < 1 || day > 31) {
     return false;

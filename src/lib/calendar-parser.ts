@@ -1,5 +1,9 @@
 import * as cheerio from "cheerio";
-import { formatIsoToDdmmyyyy, parseDdmmyyyyToIso } from "./dates";
+import {
+  formatIsoToDdmmyyyy,
+  isWithinMonitoredDateRange,
+  parseDdmmyyyyToIso,
+} from "./dates";
 import type {
   AvailabilityStatus,
   CalendarParseResult,
@@ -298,7 +302,8 @@ function summarizeDateGroup(
 }
 
 /**
- * Discovers all upcoming CENT@HOME dates from the parsed calendar, excluding CENT@UNI,
+ * Discovers upcoming CENT@HOME dates within the configured 12/01/2027–31/01/2027
+ * window from the parsed calendar, excluding CENT@UNI and any dates outside the window,
  * grouped by date and sorted chronologically (nearest first).
  */
 export function discoverUpcomingCentHomeDates(
@@ -316,6 +321,7 @@ export function discoverUpcomingCentHomeDates(
   const grouped = new Map<string, ParsedCalendarEntry[]>();
   for (const entry of parseResult.entries) {
     if (entry.format !== "CENT@HOME") continue;
+    if (!isWithinMonitoredDateRange(entry.dateIso)) continue;
     if (entry.dateIso < todayIso) continue;
     const list = grouped.get(entry.dateIso) ?? [];
     list.push(entry);

@@ -5,7 +5,7 @@ import {
   discoverUpcomingCentHomeDates,
   parseCisiaCalendarHtml,
 } from "./calendar-parser";
-import { getTodayIsoRome } from "./dates";
+import { getTodayIsoRome, isWithinMonitoredDateRange } from "./dates";
 import { getMonitoringConfig } from "./env";
 import {
   dispatchAlertSequenceForEvent,
@@ -139,7 +139,9 @@ export async function runMonitoringCheck(params: {
 
     const existingRows = (existingData ?? []) as MonitoredDateRecord[];
     const todayIso = getTodayIsoRome(nowMs);
-    const upcomingExisting = existingRows.filter((r) => r.date >= todayIso);
+    const upcomingExisting = existingRows.filter(
+      (r) => r.date >= todayIso && isWithinMonitoredDateRange(r.date)
+    );
 
     const isEnabled =
       existingRows.length === 0

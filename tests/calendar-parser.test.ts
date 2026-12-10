@@ -8,6 +8,7 @@ import {
 } from "../src/lib/calendar-parser";
 import {
   formatIsoToDdmmyyyy,
+  isWithinMonitoredDateRange,
   parseDdmmyyyyToIso,
   parseFlexibleInputDateToIso,
 } from "../src/lib/dates";
@@ -41,6 +42,26 @@ const SAMPLE_HTML = `
     </tr>
     <tr>
       <td>CENT@HOME</td>
+      <td>Università di Padova</td>
+      <td>VENETO</td>
+      <td>PADOVA</td>
+      <td>11/12/2026</td>
+      <td class="center">5</td>
+      <td class="center">AVAILABLE SEATS</td>
+      <td>17/12/2026</td>
+    </tr>
+    <tr>
+      <td>CENT@HOME</td>
+      <td>Università di Firenze</td>
+      <td>TOSCANA</td>
+      <td>FIRENZE</td>
+      <td>05/01/2027</td>
+      <td class="center">7</td>
+      <td class="center">AVAILABLE SEATS</td>
+      <td>11/01/2027</td>
+    </tr>
+    <tr>
+      <td>CENT@HOME</td>
       <td>Sapienza Università di Roma</td>
       <td>LAZIO</td>
       <td>ROMA</td>
@@ -61,23 +82,43 @@ const SAMPLE_HTML = `
     </tr>
     <tr>
       <td>CENT@HOME</td>
-      <td>Università di Padova</td>
-      <td>VENETO</td>
-      <td>PADOVA</td>
-      <td>11/12/2026</td>
-      <td class="center">---</td>
-      <td class="center">NOT LONGER AVAILABLE</td>
-      <td>17/12/2026</td>
-    </tr>
-    <tr>
-      <td>CENT@HOME</td>
       <td>Università di Bologna</td>
       <td>EMILIA-ROMAGNA</td>
       <td>BOLOGNA</td>
-      <td>01/11/2026</td>
-      <td class="center">5</td>
+      <td>15/01/2027</td>
+      <td class="center">9</td>
       <td class="center">AVAILABLE SEATS</td>
-      <td>10/11/2026</td>
+      <td>21/01/2027</td>
+    </tr>
+    <tr>
+      <td>CENT@HOME</td>
+      <td>Università di Pisa</td>
+      <td>TOSCANA</td>
+      <td>PISA</td>
+      <td>25/01/2027</td>
+      <td class="center">---</td>
+      <td class="center">NOT LONGER AVAILABLE</td>
+      <td>31/01/2027</td>
+    </tr>
+    <tr>
+      <td>CENT@HOME</td>
+      <td>Università di Napoli</td>
+      <td>CAMPANIA</td>
+      <td>NAPOLI</td>
+      <td>26/01/2027</td>
+      <td class="center">20</td>
+      <td class="center">AVAILABLE SEATS</td>
+      <td>01/02/2027</td>
+    </tr>
+    <tr>
+      <td>CENT@HOME</td>
+      <td>Università di Torino</td>
+      <td>PIEMONTE</td>
+      <td>TORINO</td>
+      <td>10/02/2027</td>
+      <td class="center">15</td>
+      <td class="center">AVAILABLE SEATS</td>
+      <td>15/02/2027</td>
     </tr>
   <tbody>
 </table>
@@ -85,26 +126,37 @@ const SAMPLE_HTML = `
 </html>
 `;
 
-describe("dates utilities", () => {
+describe("dates utilities and 12/01/2027-31/01/2027 range", () => {
   it("parses DD/MM/YYYY to ISO 8601 without month/day ambiguity", () => {
-    expect(parseDdmmyyyyToIso("12/01/2026")).toBe("2026-01-12");
+    expect(parseDdmmyyyyToIso("12/01/2027")).toBe("2027-01-12");
     expect(parseDdmmyyyyToIso("06/01/2027")).toBe("2027-01-06");
     expect(parseDdmmyyyyToIso("31/02/2026")).toBeNull();
     expect(parseDdmmyyyyToIso("2026-01-12")).toBeNull();
-    expect(formatIsoToDdmmyyyy("2026-01-12")).toBe("12/01/2026");
-    expect(parseFlexibleInputDateToIso("12/01/2026")).toBe("2026-01-12");
-    expect(parseFlexibleInputDateToIso("2026-01-12")).toBe("2026-01-12");
+    expect(formatIsoToDdmmyyyy("2027-01-12")).toBe("12/01/2027");
+    expect(parseFlexibleInputDateToIso("12/01/2027")).toBe("2027-01-12");
+    expect(parseFlexibleInputDateToIso("2027-01-31")).toBe("2027-01-31");
+  });
+
+  it("enforces inclusive 2027-01-12 through 2027-01-31 range strictly", () => {
+    expect(isWithinMonitoredDateRange("2026-12-17")).toBe(false);
+    expect(isWithinMonitoredDateRange("2027-01-11")).toBe(false);
+    expect(isWithinMonitoredDateRange("2027-01-12")).toBe(true);
+    expect(isWithinMonitoredDateRange("2027-01-21")).toBe(true);
+    expect(isWithinMonitoredDateRange("2027-01-31")).toBe(true);
+    expect(isWithinMonitoredDateRange("2027-02-01")).toBe(false);
+    expect(isWithinMonitoredDateRange("2027-02-15")).toBe(false);
+    expect(isWithinMonitoredDateRange("2028-01-15")).toBe(false);
   });
 });
 
-describe("CISIA calendar parser & multi-date discovery", () => {
+describe("CISIA calendar parser & 12/01/2027-31/01/2027 discovery", () => {
   it("extracts rows and tolerates CISIA unclosed <tbody> quirk", () => {
     const parsed = parseCisiaCalendarHtml(SAMPLE_HTML);
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
 
-    expect(parsed.entries).toHaveLength(5);
-    expect(parsed.entries[2]).toMatchObject({
+    expect(parsed.entries).toHaveLength(9);
+    expect(parsed.entries[4]).toMatchObject({
       format: "CENT@HOME",
       university: "Politecnico di Milano",
       bookingDeadlineIso: "2027-01-06",
@@ -116,25 +168,34 @@ describe("CISIA calendar parser & multi-date discovery", () => {
     });
   });
 
-  it("discovers all upcoming CENT@HOME dates sorted chronologically and excludes CENT@UNI and past dates", () => {
+  it("includes only 12/01/2027 through 31/01/2027 CENT@HOME dates and excludes before-Jan-12, February, and CENT@UNI", () => {
     const parsed = parseCisiaCalendarHtml(SAMPLE_HTML);
-    const discovered = discoverUpcomingCentHomeDates(parsed, "2026-12-07");
+    const discovered = discoverUpcomingCentHomeDates(parsed, "2026-12-10");
 
     expect(discovered.ok).toBe(true);
-    expect(discovered.dates).toHaveLength(2);
-    // Nearest first: 2026-12-17 then 2027-01-12 (2026-11-10 excluded as past)
+    expect(discovered.dates.map((d) => d.dateIso)).toEqual([
+      "2027-01-12",
+      "2027-01-21",
+      "2027-01-31",
+    ]);
+
     expect(discovered.dates[0]).toMatchObject({
-      dateIso: "2026-12-17",
-      dateDisplay: "17/12/2026",
-      status: "FULLY_BOOKED",
-      universities: ["Università di Padova"],
-    });
-    expect(discovered.dates[1]).toMatchObject({
       dateIso: "2027-01-12",
       dateDisplay: "12/01/2027",
       status: "AVAILABLE",
       seatsSummary: "18",
       universities: ["Sapienza Università di Roma", "Politecnico di Milano"],
+    });
+    expect(discovered.dates[1]).toMatchObject({
+      dateIso: "2027-01-21",
+      dateDisplay: "21/01/2027",
+      status: "AVAILABLE",
+      seatsSummary: "9",
+    });
+    expect(discovered.dates[2]).toMatchObject({
+      dateIso: "2027-01-31",
+      dateDisplay: "31/01/2027",
+      status: "FULLY_BOOKED",
     });
   });
 
@@ -154,7 +215,7 @@ describe("CISIA calendar parser & multi-date discovery", () => {
     const evaluated = evaluateTargetDateAvailability(parsed, "2027-01-12");
     expect(evaluated.status).toBe("NOT_LISTED");
 
-    const discovered = discoverUpcomingCentHomeDates(parsed, "2026-12-07");
+    const discovered = discoverUpcomingCentHomeDates(parsed, "2026-12-10");
     expect(discovered.dates.map((d) => d.dateIso)).toEqual(["2027-01-18"]);
   });
 
@@ -171,7 +232,7 @@ describe("CISIA calendar parser & multi-date discovery", () => {
   it("returns UNKNOWN / error when calendar HTML structure changes or challenge appears", () => {
     const changed = parseCisiaCalendarHtml("<html><body><div>Maintenance</div></body></html>");
     expect(changed.ok).toBe(false);
-    expect(discoverUpcomingCentHomeDates(changed, "2026-12-07").ok).toBe(false);
+    expect(discoverUpcomingCentHomeDates(changed, "2026-12-10").ok).toBe(false);
 
     const challenge = parseCisiaCalendarHtml(
       "<html><title>Just a moment...</title><body>cf-challenge</body></html>"
@@ -180,7 +241,7 @@ describe("CISIA calendar parser & multi-date discovery", () => {
     expect(evaluateTargetDateAvailability(challenge, "2027-01-12").status).toBe("UNKNOWN");
   });
 
-  it("discovers all upcoming CENT@HOME dates from the real CISIA HTML snapshot if present", () => {
+  it("discovers only 12/01/2027-31/01/2027 CENT@HOME dates from the real CISIA HTML snapshot if present", () => {
     const snapshotPath =
       "C:/Users/INDRAYUDH/.gemini/antigravity/brain/bbf8aa5e-abec-4e5e-be02-47d5a3cfe46c/scratch/calendar_sample.html";
     if (!existsSync(snapshotPath)) return;
@@ -190,13 +251,9 @@ describe("CISIA calendar parser & multi-date discovery", () => {
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
 
-    const discovered = discoverUpcomingCentHomeDates(parsed, "2026-12-07");
+    const discovered = discoverUpcomingCentHomeDates(parsed, "2026-12-10");
     expect(discovered.ok).toBe(true);
-    expect(discovered.dates.map((d) => d.dateIso)).toEqual([
-      "2026-12-17",
-      "2027-01-12",
-    ]);
-    expect(discovered.dates[0].universities.length).toBeGreaterThan(1);
-    expect(discovered.dates[1].status).toBe("FULLY_BOOKED");
+    expect(discovered.dates.map((d) => d.dateIso)).toEqual(["2027-01-12"]);
+    expect(discovered.dates[0].status).toBe("FULLY_BOOKED");
   });
 });

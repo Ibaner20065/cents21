@@ -227,7 +227,7 @@ describe("One-time scheduled SMS status report", () => {
     expect(sent).toHaveLength(2);
     expect(sent.map((m) => m.to)).toEqual(["+919876543210", "+919123456789"]);
     expect(sent[0].body).toContain("No CEnT@HOME seats are currently available.");
-    expect(sent[0].body).toContain("17/12/2026: FULLY BOOKED (deadline 11/12/2026)");
+    expect(sent[0].body).not.toContain("17/12/2026");
     expect(sent[0].body).toContain("12/01/2027: FULLY BOOKED (deadline 06/01/2027)");
     expect(sent[0].body).not.toContain("CENT@UNI");
 

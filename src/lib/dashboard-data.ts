@@ -1,5 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { formatIsoToDdmmyyyy, getTodayIsoRome } from "./dates";
+import {
+  formatIsoToDdmmyyyy,
+  getTodayIsoRome,
+  isWithinMonitoredDateRange,
+} from "./dates";
 import { getMonitoringConfig } from "./env";
 import {
   type OneTimeReportStatus,
@@ -62,7 +66,9 @@ export interface DashboardSnapshot extends PublicCalendarSnapshot {
 function buildPublicState(allRows: MonitoredDateRecord[]): PublicCalendarSnapshot {
   const cfg = getMonitoringConfig();
   const todayIso = getTodayIsoRome();
-  const upcomingRows = allRows.filter((row) => row.date >= todayIso);
+  const upcomingRows = allRows.filter(
+    (row) => row.date >= todayIso && isWithinMonitoredDateRange(row.date)
+  );
 
   const isEnabled =
     allRows.length === 0 ? true : allRows.some((row) => row.is_enabled);
@@ -175,7 +181,9 @@ export async function getDashboardSnapshot(
   }
 
   const allRows = (rowsData ?? []) as MonitoredDateRecord[];
-  const upcomingRows = allRows.filter((row) => row.date >= todayIso);
+  const upcomingRows = allRows.filter(
+    (row) => row.date >= todayIso && isWithinMonitoredDateRange(row.date)
+  );
   const publicState = buildPublicState(allRows);
   const errorRow = upcomingRows.find(
     (row) => row.consecutive_failures > 0 || Boolean(row.last_error)

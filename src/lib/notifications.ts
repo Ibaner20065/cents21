@@ -4,12 +4,10 @@ import { getMonitoringConfig } from "./env";
 import { sendAvailabilitySms, type SmsSender } from "./sms";
 import type { NotificationStatus } from "./types";
 
-export function buildAlertMessages(targetDateIso: string): [string, string, string] {
+export function buildAlertMessages(targetDateIso: string): [string] {
   const displayDate = formatIsoToDdmmyyyy(targetDateIso);
   return [
-    `CEnT ALERT: Your target date ${displayDate} is now AVAILABLE. Open CISIA and book immediately.`,
-    `CEnT@HOME booking alert: ${displayDate} is available. Check the official portal now.`,
-    `FINAL ALERT: CEnT@HOME date ${displayDate} detected as AVAILABLE. Booking may disappear quickly.`,
+    `CEnT@HOME ALERT: January 2027 CEnT@HOME slots are now AVAILABLE for ${displayDate}. Open the official CISIA platform to book immediately.`,
   ];
 }
 
@@ -69,7 +67,7 @@ interface NotificationLogRow {
 async function processNotificationRows(params: {
   supabase: SupabaseClient;
   rows: NotificationLogRow[];
-  messages: [string, string, string];
+  messages: [string];
   smsSender: SmsSender;
   delayMs: number;
   maxRetries: number;
@@ -85,8 +83,7 @@ async function processNotificationRows(params: {
       continue;
     }
 
-    const msgIndex = Math.min(Math.max(row.message_number - 1, 0), 2);
-    const body = messages[msgIndex];
+    const body = messages[0];
     const result = await smsSender(row.recipient_phone, body);
 
     if (result.ok) {
@@ -127,7 +124,7 @@ async function processNotificationRows(params: {
 }
 
 /**
- * Sends the 3-message SMS sequence to all active authorized users for an availability event.
+ * Sends exactly ONE SMS per active authorized user for an availability event.
  * Pre-creates idempotent notification_logs rows so retries never duplicate sent messages.
  */
 export async function dispatchAlertSequenceForEvent(params: {
@@ -168,14 +165,12 @@ export async function dispatchAlertSequenceForEvent(params: {
     return { aggregateStatus: "failed", sentCount: 0, failedCount: 0 };
   }
 
-  const rowsToSeed = users.flatMap((user) =>
-    [1, 2, 3].map((messageNumber) => ({
-      availability_event_id: eventId,
-      recipient_phone: user.phone_number as string,
-      message_number: messageNumber,
-      status: "pending" as const,
-    }))
-  );
+  const rowsToSeed = users.map((user) => ({
+    availability_event_id: eventId,
+    recipient_phone: user.phone_number as string,
+    message_number: 1,
+    status: "pending" as const,
+  }));
 
   await supabase.from("notification_logs").upsert(rowsToSeed, {
     onConflict: "availability_event_id,recipient_phone,message_number",
@@ -206,7 +201,7 @@ export async function dispatchAlertSequenceForEvent(params: {
 }
 
 /**
- * Retries any due notification_logs rows from previous partial/failed Twilio runs.
+ * Retries any due notification_logs rows from previous partial/failed SMS runs.
  */
 export async function retryDueNotifications(params: {
   supabase: SupabaseClient;
