@@ -3,15 +3,19 @@ import {
   getDashboardSnapshot,
   getPublicCalendarSnapshot,
 } from "../src/lib/dashboard-data";
+import { getMonitoringConfig } from "../src/lib/env";
 import { runMonitoringCheck } from "../src/lib/monitoring-engine";
+import { dispatchAlertSequenceForEvent } from "../src/lib/notifications";
 import type { CalendarFetchResult } from "../src/lib/types";
 import { createMockSupabase } from "./helpers/mock-supabase";
 
 function makeMultiDateCalendarHtml(options?: {
   dec17State?: string;
   dec17Seats?: string;
-  jan11State?: string;
-  jan11Seats?: string;
+  jan09State?: string;
+  jan09Seats?: string;
+  jan10State?: string;
+  jan10Seats?: string;
   jan12State?: string;
   jan12Seats?: string;
   includeJan25?: boolean;
@@ -21,8 +25,10 @@ function makeMultiDateCalendarHtml(options?: {
   const {
     dec17State = "AVAILABLE SEATS",
     dec17Seats = "15",
-    jan11State = "AVAILABLE SEATS",
-    jan11Seats = "8",
+    jan09State = "AVAILABLE SEATS",
+    jan09Seats = "8",
+    jan10State = "NOT LONGER AVAILABLE",
+    jan10Seats = "---",
     jan12State = "NOT LONGER AVAILABLE",
     jan12Seats = "---",
     includeJan25 = false,
@@ -62,10 +68,20 @@ function makeMultiDateCalendarHtml(options?: {
             <td>Università di Firenze</td>
             <td>TOSCANA</td>
             <td>FIRENZE</td>
-            <td>05/01/2027</td>
-            <td>${jan11Seats}</td>
-            <td>${jan11State}</td>
-            <td>11/01/2027</td>
+            <td>03/01/2027</td>
+            <td>${jan09Seats}</td>
+            <td>${jan09State}</td>
+            <td>09/01/2027</td>
+          </tr>
+          <tr>
+            <td>CENT@HOME</td>
+            <td>Università di Verona</td>
+            <td>VENETO</td>
+            <td>VERONA</td>
+            <td>04/01/2027</td>
+            <td>${jan10Seats}</td>
+            <td>${jan10State}</td>
+            <td>10/01/2027</td>
           </tr>
           <tr>
             <td>CENT@HOME</td>
@@ -121,20 +137,26 @@ function makeMultiDateCalendarHtml(options?: {
   `;
 }
 
-describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS alerts", () => {
-  const fixedNowMs = Date.parse("2026-12-10T10:00:00Z");
+describe("Multi-date monitoring engine (10/01/2027-31/01/2027), 600s interval, and single-SMS alerts", () => {
+  const fixedNowMs = Date.parse("2026-12-15T10:00:00Z");
 
   beforeEach(() => {
     process.env.CISIA_CALENDAR_URL =
       "https://testcisia.it/calendario.php?tolc=cents&l=gb&lingua=inglese";
-    process.env.CHECK_INTERVAL_SECONDS = "900";
+    delete process.env.CHECK_INTERVAL_SECONDS;
     process.env.SMS_SEQUENCE_DELAY_MS = "0";
     process.env.MAX_SMS_RETRIES = "5";
     process.env.FAST2SMS_TEST_MODE = "false";
     process.env.SAFE_TEST_MODE = "false";
   });
 
-  it("ignores dates outside 12/01/2027-31/01/2027 even when AVAILABLE and sends 1 SMS per recipient only for dates inside the range", async () => {
+  it("defaults CHECK_INTERVAL_SECONDS to 600 (10 minutes) without triggering TEST MODE", () => {
+    const cfg = getMonitoringConfig();
+    expect(cfg.checkIntervalSeconds).toBe(600);
+    expect(cfg.isTestingInterval).toBe(false);
+  });
+
+  it("ignores dates outside 10/01/2027-31/01/2027 even when AVAILABLE and sends 1 SMS per recipient only for dates inside the range", async () => {
     const { supabase, state } = createMockSupabase({
       authorized_users: [
         { id: "u1", phone_number: "+919876543210", is_active: true },
@@ -148,7 +170,7 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
       return { ok: true, messageId: `sid-${sentMessages.length}`, errorMessage: null };
     };
 
-    // Run 1: 17/12/2026, 11/01/2027, and 05/02/2027 are AVAILABLE, while 12/01/2027 & 31/01/2027 are FULLY_BOOKED -> 0 SMS!
+    // Run 1: 17/12/2026, 09/01/2027, and 05/02/2027 are AVAILABLE, while 10/01/2027, 12/01/2027 & 31/01/2027 are FULLY_BOOKED -> 0 SMS!
     const run1 = await runMonitoringCheck({
       supabase,
       source: "cron",
@@ -168,10 +190,11 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
     });
 
     expect(run1.ok).toBe(true);
-    expect(run1.discoveredCount).toBe(2);
+    expect(run1.discoveredCount).toBe(3);
     expect(run1.transitionsTriggered).toBe(0);
     expect(sentMessages).toHaveLength(0);
     expect(state.monitored_dates.map((d) => d.date)).toEqual([
+      "2027-01-10",
       "2027-01-12",
       "2027-01-31",
     ]);
@@ -180,7 +203,7 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
     const run2 = await runMonitoringCheck({
       supabase,
       source: "cron",
-      nowMs: fixedNowMs + 900_000,
+      nowMs: fixedNowMs + 600_000,
       transientRetryDelayMs: 0,
       smsDelayMs: 0,
       smsSender: sender,
@@ -195,7 +218,7 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
       }),
     });
 
-    expect(run2.discoveredCount).toBe(3);
+    expect(run2.discoveredCount).toBe(4);
     expect(run2.transitionsTriggered).toBe(1);
     expect(sentMessages).toHaveLength(2);
     expect(sentMessages.map((m) => m.to).sort()).toEqual([
@@ -211,7 +234,7 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
     const run3 = await runMonitoringCheck({
       supabase,
       source: "cron",
-      nowMs: fixedNowMs + 1_800_000,
+      nowMs: fixedNowMs + 1_200_000,
       transientRetryDelayMs: 0,
       smsDelayMs: 0,
       smsSender: sender,
@@ -228,11 +251,11 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
     expect(run3.transitionsTriggered).toBe(0);
     expect(sentMessages).toHaveLength(2);
 
-    // Run 4: 12/01/2027 (lower boundary) and 31/01/2027 (upper boundary) transition FULLY_BOOKED -> AVAILABLE
+    // Run 4: 10/01/2027 (lower boundary) and 31/01/2027 (upper boundary) transition FULLY_BOOKED -> AVAILABLE
     const run4 = await runMonitoringCheck({
       supabase,
       source: "cron",
-      nowMs: fixedNowMs + 2_700_000,
+      nowMs: fixedNowMs + 1_800_000,
       transientRetryDelayMs: 0,
       smsDelayMs: 0,
       smsSender: sender,
@@ -240,8 +263,8 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
         ok: true,
         statusCode: 200,
         html: makeMultiDateCalendarHtml({
-          jan12State: "AVAILABLE SEATS",
-          jan12Seats: "5",
+          jan10State: "AVAILABLE SEATS",
+          jan10Seats: "5",
           includeJan31Available: true,
         }),
         retryAfterSeconds: null,
@@ -252,14 +275,14 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
     });
     expect(run4.transitionsTriggered).toBe(2);
     expect(sentMessages).toHaveLength(6); // 2 recipients x 2 newly available dates
-    expect(sentMessages.slice(2, 4).every((m) => m.body.includes("12/01/2027"))).toBe(true);
+    expect(sentMessages.slice(2, 4).every((m) => m.body.includes("10/01/2027"))).toBe(true);
     expect(sentMessages.slice(4, 6).every((m) => m.body.includes("31/01/2027"))).toBe(true);
 
-    // Run 5: 12/01/2027 transitions AVAILABLE -> FULLY_BOOKED (dashboard updated, 0 new alerts)
+    // Run 5: 10/01/2027 transitions AVAILABLE -> FULLY_BOOKED (dashboard updated, 0 new alerts)
     const run5 = await runMonitoringCheck({
       supabase,
       source: "cron",
-      nowMs: fixedNowMs + 3_600_000,
+      nowMs: fixedNowMs + 2_400_000,
       transientRetryDelayMs: 0,
       smsDelayMs: 0,
       smsSender: sender,
@@ -267,8 +290,8 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
         ok: true,
         statusCode: 200,
         html: makeMultiDateCalendarHtml({
-          jan12State: "NOT LONGER AVAILABLE",
-          jan12Seats: "---",
+          jan10State: "NOT LONGER AVAILABLE",
+          jan10Seats: "---",
           includeJan31Available: true,
         }),
         retryAfterSeconds: null,
@@ -279,7 +302,39 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
     });
     expect(run5.transitionsTriggered).toBe(0);
     expect(sentMessages).toHaveLength(6);
-    expect(state.monitored_dates.find((d) => d.date === "2027-01-12")?.current_status).toBe("FULLY_BOOKED");
+    expect(state.monitored_dates.find((d) => d.date === "2027-01-10")?.current_status).toBe("FULLY_BOOKED");
+  });
+
+  it("blocks direct notification dispatch for dates outside 10/01/2027-31/01/2027", async () => {
+    const { supabase } = createMockSupabase({
+      authorized_users: [
+        { id: "u1", phone_number: "+919876543210", is_active: true },
+      ],
+    });
+
+    let smsCalled = false;
+    const outOfRange1 = await dispatchAlertSequenceForEvent({
+      supabase,
+      eventId: "ev-jan09",
+      targetDateIso: "2027-01-09",
+      smsSender: async () => {
+        smsCalled = true;
+        return { ok: true, messageId: "x", errorMessage: null };
+      },
+    });
+    const outOfRange2 = await dispatchAlertSequenceForEvent({
+      supabase,
+      eventId: "ev-feb01",
+      targetDateIso: "2027-02-01",
+      smsSender: async () => {
+        smsCalled = true;
+        return { ok: true, messageId: "x", errorMessage: null };
+      },
+    });
+
+    expect(smsCalled).toBe(false);
+    expect(outOfRange1.sentCount).toBe(0);
+    expect(outOfRange2.sentCount).toBe(0);
   });
 
   it("preserves prior known status on network failure, marks UNKNOWN on parse failure, and prevents false/duplicate alerts", async () => {
@@ -319,7 +374,7 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
     const failedRun = await runMonitoringCheck({
       supabase,
       source: "cron",
-      nowMs: fixedNowMs + 900_000,
+      nowMs: fixedNowMs + 600_000,
       transientRetryDelayMs: 0,
       smsDelayMs: 0,
       smsSender: sender,
@@ -343,7 +398,7 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
     const parseFailRun = await runMonitoringCheck({
       supabase,
       source: "cron",
-      nowMs: fixedNowMs + 2_700_000,
+      nowMs: fixedNowMs + 1_800_000,
       transientRetryDelayMs: 0,
       smsDelayMs: 0,
       smsSender: sender,
@@ -367,7 +422,7 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
     const recoveryRun = await runMonitoringCheck({
       supabase,
       source: "cron",
-      nowMs: fixedNowMs + 3_600_000,
+      nowMs: fixedNowMs + 2_400_000,
       transientRetryDelayMs: 0,
       smsDelayMs: 0,
       smsSender: sender,
@@ -489,7 +544,6 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
 
     const deliveredTo: string[] = [];
 
-    // Second recipient fails on first attempt; first recipient succeeds
     await runMonitoringCheck({
       supabase,
       source: "cron",
@@ -517,7 +571,6 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
     expect(deliveredTo).toEqual(["+919876543210"]);
     expect(state.availability_events[0].notification_status).toBe("retry_scheduled");
 
-    // Next cron run after backoff retries ONLY the failed recipient
     await runMonitoringCheck({
       supabase,
       source: "cron",
@@ -543,12 +596,12 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
     expect(state.availability_events[0].notification_status).toBe("sent");
   });
 
-  it("exposes only 12/01/2027-31/01/2027 sanitized public dates and preserves chronological ordering", async () => {
+  it("exposes only 10/01/2027-31/01/2027 sanitized public dates with 600s interval and chronological ordering", async () => {
     const { supabase } = createMockSupabase({
       monitored_dates: [
         {
           id: "md-before",
-          date: "2026-12-17",
+          date: "2027-01-09",
           test_type: "CEnT@HOME",
           is_enabled: true,
           current_status: "AVAILABLE",
@@ -578,13 +631,13 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
         },
         {
           id: "md-1",
-          date: "2027-01-12",
+          date: "2027-01-10",
           test_type: "CEnT@HOME",
           is_enabled: true,
           current_status: "AVAILABLE",
-          matched_university: "Politecnico di Milano",
+          matched_university: "Università di Verona",
           matched_seats: "12",
-          matched_booking_deadline: "2027-01-06",
+          matched_booking_deadline: "2027-01-04",
           matched_entries: [],
           consecutive_failures: 1,
           last_error: "Sensitive internal error detail",
@@ -596,7 +649,7 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
           monitored_date_id: "md-1",
           previous_status: "FULLY_BOOKED",
           new_status: "AVAILABLE",
-          detected_at: "2026-12-10T09:00:00Z",
+          detected_at: "2026-12-15T09:00:00Z",
           notification_status: "sent",
         },
       ],
@@ -604,18 +657,19 @@ describe("Multi-date monitoring engine (12/01/2027-31/01/2027) and single-SMS al
 
     const publicSnap = await getPublicCalendarSnapshot(supabase);
     expect(publicSnap.dates.map((d) => d.dateIso)).toEqual([
-      "2027-01-12",
+      "2027-01-10",
       "2027-01-31",
     ]);
     expect("lastAlertTimestamp" in publicSnap).toBe(false);
     expect("warningMessage" in publicSnap).toBe(false);
     expect(publicSnap.monitoringStatus).toBe("ERROR");
+    expect(publicSnap.checkIntervalSeconds).toBe(600);
 
     const adminSnap = await getDashboardSnapshot(supabase, true);
     expect(adminSnap.isAdmin).toBe(true);
     expect(adminSnap.isTestingInterval).toBe(false);
-    expect(adminSnap.checkIntervalSeconds).toBe(900);
-    expect(adminSnap.lastAlertTimestamp).toBe("2026-12-10T09:00:00Z");
+    expect(adminSnap.checkIntervalSeconds).toBe(600);
+    expect(adminSnap.lastAlertTimestamp).toBe("2026-12-15T09:00:00Z");
     expect(adminSnap.warningMessage).toBe("Sensitive internal error detail");
   });
 

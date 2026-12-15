@@ -98,7 +98,7 @@ export function getCalendarUrl(): string {
 }
 
 export function getMonitoringConfig() {
-  const checkIntervalSeconds = readInt("CHECK_INTERVAL_SECONDS", 900, 30);
+  const checkIntervalSeconds = readInt("CHECK_INTERVAL_SECONDS", 600, 30);
   const smsTestMode =
     process.env.FAST2SMS_TEST_MODE === "true" ||
     process.env.SAFE_TEST_MODE === "true";
@@ -109,6 +109,6 @@ export function getMonitoringConfig() {
     maxSmsRetries: readInt("MAX_SMS_RETRIES", 5, 1),
     safeTestMode: smsTestMode,
     checkIntervalSeconds,
-    isTestingInterval: checkIntervalSeconds < 900,
+    isTestingInterval: checkIntervalSeconds < 600,
   };
 }

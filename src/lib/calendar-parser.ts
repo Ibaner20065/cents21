@@ -302,7 +302,7 @@ function summarizeDateGroup(
 }
 
 /**
- * Discovers upcoming CENT@HOME dates within the configured 12/01/2027–31/01/2027
+ * Discovers upcoming CENT@HOME dates within the configured 10/01/2027–31/01/2027
  * window from the parsed calendar, excluding CENT@UNI and any dates outside the window,
  * grouped by date and sorted chronologically (nearest first).
  */

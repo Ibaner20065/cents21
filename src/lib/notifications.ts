@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { formatIsoToDdmmyyyy } from "./dates";
+import { formatIsoToDdmmyyyy, isWithinMonitoredDateRange } from "./dates";
 import { getMonitoringConfig } from "./env";
 import { sendAvailabilitySms, type SmsSender } from "./sms";
 import type { NotificationStatus } from "./types";
@@ -151,6 +151,10 @@ export async function dispatchAlertSequenceForEvent(params: {
     nowMs = Date.now(),
   } = params;
 
+  if (!isWithinMonitoredDateRange(targetDateIso)) {
+    return { aggregateStatus: "failed", sentCount: 0, failedCount: 0 };
+  }
+
   const { data: users, error: usersErr } = await supabase
     .from("authorized_users")
     .select("phone_number")
@@ -258,7 +262,7 @@ export async function retryDueNotifications(params: {
       ? monitoredDatesRel[0]?.date
       : monitoredDatesRel?.date;
 
-    if (!targetDateIso) continue;
+    if (!targetDateIso || !isWithinMonitoredDateRange(targetDateIso)) continue;
 
     const messages = buildAlertMessages(targetDateIso);
     const res = await processNotificationRows({

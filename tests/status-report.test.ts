@@ -57,7 +57,7 @@ describe("One-time scheduled SMS status report", () => {
   beforeEach(() => {
     process.env.CISIA_CALENDAR_URL =
       "https://testcisia.it/calendario.php?tolc=cents&l=gb&lingua=inglese";
-    process.env.CHECK_INTERVAL_SECONDS = "900";
+    process.env.CHECK_INTERVAL_SECONDS = "600";
     process.env.SMS_SEQUENCE_DELAY_MS = "0";
     process.env.FAST2SMS_API_KEY = "secret-f2s-key-must-not-log";
   });
@@ -240,7 +240,7 @@ describe("One-time scheduled SMS status report", () => {
       supabase,
       source: "cron",
       isProductionOverride: true,
-      nowMs: fixedNowMs + 900_000,
+      nowMs: fixedNowMs + 600_000,
       transientRetryDelayMs: 0,
       smsDelayMs: 0,
       fetchCalendar: fetcher,
