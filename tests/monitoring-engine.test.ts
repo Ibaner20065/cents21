@@ -121,6 +121,16 @@ function makeMultiDateCalendarHtml(options?: {
             includeFeb05Available
               ? `<tr>
                   <td>CENT@HOME</td>
+                  <td>Università degli Studi di Milano</td>
+                  <td>LOMBARDIA</td>
+                  <td>MILANO</td>
+                  <td>26/01/2027</td>
+                  <td>15</td>
+                  <td>AVAILABLE SEATS</td>
+                  <td>01/02/2027</td>
+                </tr>
+                <tr>
+                  <td>CENT@HOME</td>
                   <td>Università di Bologna</td>
                   <td>EMILIA-ROMAGNA</td>
                   <td>BOLOGNA</td>
@@ -137,7 +147,7 @@ function makeMultiDateCalendarHtml(options?: {
   `;
 }
 
-describe("Multi-date monitoring engine (10/01/2027-31/01/2027), 600s interval, and single-SMS alerts", () => {
+describe("Multi-date monitoring engine (10/01/2027-31/01/2027), 120s interval, and single-SMS alerts", () => {
   const fixedNowMs = Date.parse("2026-12-15T10:00:00Z");
 
   beforeEach(() => {
@@ -150,10 +160,15 @@ describe("Multi-date monitoring engine (10/01/2027-31/01/2027), 600s interval, a
     process.env.SAFE_TEST_MODE = "false";
   });
 
-  it("defaults CHECK_INTERVAL_SECONDS to 600 (10 minutes) without triggering TEST MODE", () => {
+  it("defaults CHECK_INTERVAL_SECONDS to 120 (2 minutes) without triggering TEST MODE", () => {
     const cfg = getMonitoringConfig();
-    expect(cfg.checkIntervalSeconds).toBe(600);
+    expect(cfg.checkIntervalSeconds).toBe(120);
     expect(cfg.isTestingInterval).toBe(false);
+
+    process.env.CHECK_INTERVAL_SECONDS = "60";
+    const fastCfg = getMonitoringConfig();
+    expect(fastCfg.checkIntervalSeconds).toBe(60);
+    expect(fastCfg.isTestingInterval).toBe(true);
   });
 
   it("ignores dates outside 10/01/2027-31/01/2027 even when AVAILABLE and sends 1 SMS per recipient only for dates inside the range", async () => {
@@ -203,7 +218,7 @@ describe("Multi-date monitoring engine (10/01/2027-31/01/2027), 600s interval, a
     const run2 = await runMonitoringCheck({
       supabase,
       source: "cron",
-      nowMs: fixedNowMs + 600_000,
+      nowMs: fixedNowMs + 120_000,
       transientRetryDelayMs: 0,
       smsDelayMs: 0,
       smsSender: sender,
@@ -374,7 +389,7 @@ describe("Multi-date monitoring engine (10/01/2027-31/01/2027), 600s interval, a
     const failedRun = await runMonitoringCheck({
       supabase,
       source: "cron",
-      nowMs: fixedNowMs + 600_000,
+      nowMs: fixedNowMs + 120_000,
       transientRetryDelayMs: 0,
       smsDelayMs: 0,
       smsSender: sender,
@@ -596,12 +611,21 @@ describe("Multi-date monitoring engine (10/01/2027-31/01/2027), 600s interval, a
     expect(state.availability_events[0].notification_status).toBe("sent");
   });
 
-  it("exposes only 10/01/2027-31/01/2027 sanitized public dates with 600s interval and chronological ordering", async () => {
+  it("exposes only 10/01/2027-31/01/2027 sanitized public dates with 120s interval and chronological ordering", async () => {
     const { supabase } = createMockSupabase({
       monitored_dates: [
         {
           id: "md-before",
           date: "2027-01-09",
+          test_type: "CEnT@HOME",
+          is_enabled: true,
+          current_status: "AVAILABLE",
+          matched_entries: [],
+          consecutive_failures: 0,
+        },
+        {
+          id: "md-feb01",
+          date: "2027-02-01",
           test_type: "CEnT@HOME",
           is_enabled: true,
           current_status: "AVAILABLE",
@@ -663,12 +687,12 @@ describe("Multi-date monitoring engine (10/01/2027-31/01/2027), 600s interval, a
     expect("lastAlertTimestamp" in publicSnap).toBe(false);
     expect("warningMessage" in publicSnap).toBe(false);
     expect(publicSnap.monitoringStatus).toBe("ERROR");
-    expect(publicSnap.checkIntervalSeconds).toBe(600);
+    expect(publicSnap.checkIntervalSeconds).toBe(120);
 
     const adminSnap = await getDashboardSnapshot(supabase, true);
     expect(adminSnap.isAdmin).toBe(true);
     expect(adminSnap.isTestingInterval).toBe(false);
-    expect(adminSnap.checkIntervalSeconds).toBe(600);
+    expect(adminSnap.checkIntervalSeconds).toBe(120);
     expect(adminSnap.lastAlertTimestamp).toBe("2026-12-15T09:00:00Z");
     expect(adminSnap.warningMessage).toBe("Sensitive internal error detail");
   });
@@ -691,5 +715,175 @@ describe("Multi-date monitoring engine (10/01/2027-31/01/2027), 600s interval, a
     ).rejects.toThrow(/Simulated DB failure/);
 
     expect(smsCount).toBe(0);
+  });
+
+  it("skips monitored_dates updates and monitoring_logs inserts when calendar data is unchanged while keeping heartbeat health observable", async () => {
+    const { supabase, state } = createMockSupabase({
+      authorized_users: [
+        { id: "u1", phone_number: "+919876543210", is_active: true },
+        { id: "u2", phone_number: "+919123456789", is_active: true },
+      ],
+    });
+
+    const writeCounts: Record<string, number> = {};
+    const rawFrom = supabase.from.bind(supabase);
+    const instrumentedSupabase = {
+      ...supabase,
+      rpc: supabase.rpc.bind(supabase),
+      from(tableName: string) {
+        const builder = rawFrom(tableName) as unknown as Record<string, (...args: unknown[]) => unknown>;
+        for (const method of ["insert", "update", "upsert"] as const) {
+          const orig = builder[method].bind(builder);
+          builder[method] = (...args: unknown[]) => {
+            const key = `${tableName}.${method}`;
+            writeCounts[key] = (writeCounts[key] ?? 0) + 1;
+            return orig(...args);
+          };
+        }
+        return builder;
+      },
+    } as unknown as typeof supabase;
+
+    const resetWriteCounts = () => {
+      for (const k of Object.keys(writeCounts)) {
+        delete writeCounts[k];
+      }
+    };
+
+    const fetcher = async (html: string): Promise<CalendarFetchResult> => ({
+      ok: true,
+      statusCode: 200,
+      html,
+      retryAfterSeconds: null,
+      isRateLimited: false,
+      isTransientError: false,
+      errorMessage: null,
+    });
+
+    const sentMessages: Array<{ to: string; body: string }> = [];
+    const sender = async (to: string, body: string) => {
+      sentMessages.push({ to, body });
+      return { ok: true, messageId: `sid-${sentMessages.length}`, errorMessage: null };
+    };
+
+    // Run 1: initial discovery inserts 3 monitored_dates and 3 monitoring_logs
+    await runMonitoringCheck({
+      supabase: instrumentedSupabase,
+      source: "cron",
+      nowMs: fixedNowMs,
+      transientRetryDelayMs: 0,
+      smsDelayMs: 0,
+      smsSender: sender,
+      fetchCalendar: () => fetcher(makeMultiDateCalendarHtml()),
+    });
+    expect(writeCounts["monitored_dates.insert"]).toBe(3);
+    expect(writeCounts["monitoring_logs.insert"]).toBe(3);
+    expect(writeCounts["monitoring_locks.upsert"]).toBe(1);
+    expect(state.monitoring_logs).toHaveLength(3);
+
+    // Run 2: completely unchanged calendar 120s later -> 0 monitored_dates writes, 0 monitoring_logs inserts!
+    resetWriteCounts();
+    await runMonitoringCheck({
+      supabase: instrumentedSupabase,
+      source: "cron",
+      nowMs: fixedNowMs + 120_000,
+      transientRetryDelayMs: 0,
+      smsDelayMs: 0,
+      smsSender: sender,
+      fetchCalendar: () => fetcher(makeMultiDateCalendarHtml()),
+    });
+    expect(writeCounts["monitored_dates.update"]).toBeUndefined();
+    expect(writeCounts["monitored_dates.insert"]).toBeUndefined();
+    expect(writeCounts["monitoring_logs.insert"]).toBeUndefined();
+    expect(writeCounts["availability_events.insert"]).toBeUndefined();
+    expect(writeCounts["monitoring_locks.upsert"]).toBe(1);
+    expect(state.monitoring_logs).toHaveLength(3);
+
+    // Verify public & admin snapshots still reflect the fresh 120s check timestamps
+    const snapAfterUnchanged = await getPublicCalendarSnapshot(instrumentedSupabase);
+    expect(snapAfterUnchanged.monitoringStatus).toBe("ACTIVE");
+    expect(snapAfterUnchanged.backendOperational).toBe(true);
+    expect(snapAfterUnchanged.lastCheckedAt).toBe(
+      new Date(fixedNowMs + 120_000).toISOString()
+    );
+    expect(snapAfterUnchanged.lastSuccessfulCheck).toBe(
+      new Date(fixedNowMs + 120_000).toISOString()
+    );
+    expect(snapAfterUnchanged.nextScheduledCheck).toBe(
+      new Date(fixedNowMs + 240_000).toISOString()
+    );
+
+    // Run 3: only 12/01/2027 changes to AVAILABLE -> only 1 monitored_dates update & 1 monitoring_logs insert
+    resetWriteCounts();
+    await runMonitoringCheck({
+      supabase: instrumentedSupabase,
+      source: "cron",
+      nowMs: fixedNowMs + 240_000,
+      transientRetryDelayMs: 0,
+      smsDelayMs: 0,
+      smsSender: sender,
+      fetchCalendar: () =>
+        fetcher(
+          makeMultiDateCalendarHtml({
+            jan12State: "AVAILABLE SEATS",
+            jan12Seats: "7",
+          })
+        ),
+    });
+    expect(writeCounts["monitored_dates.update"]).toBe(1);
+    expect(writeCounts["monitoring_logs.insert"]).toBe(1);
+    expect(writeCounts["availability_events.insert"]).toBe(1);
+    expect(sentMessages).toHaveLength(2);
+
+    // Run 4: 12/01/2027 stays AVAILABLE with same 7 seats -> 0 updates, 0 logs, 0 duplicate SMS
+    resetWriteCounts();
+    await runMonitoringCheck({
+      supabase: instrumentedSupabase,
+      source: "cron",
+      nowMs: fixedNowMs + 360_000,
+      transientRetryDelayMs: 0,
+      smsDelayMs: 0,
+      smsSender: sender,
+      fetchCalendar: () =>
+        fetcher(
+          makeMultiDateCalendarHtml({
+            jan12State: "AVAILABLE SEATS",
+            jan12Seats: "7",
+          })
+        ),
+    });
+    expect(writeCounts["monitored_dates.update"]).toBeUndefined();
+    expect(writeCounts["monitoring_logs.insert"]).toBeUndefined();
+    expect(sentMessages).toHaveLength(2);
+
+    // Run 5: network failure still updates health/failures & logs FAILED, preserving lastSuccessfulCheck
+    resetWriteCounts();
+    const failedRun = await runMonitoringCheck({
+      supabase: instrumentedSupabase,
+      source: "cron",
+      nowMs: fixedNowMs + 480_000,
+      transientRetryDelayMs: 0,
+      smsDelayMs: 0,
+      smsSender: sender,
+      fetchCalendar: async () => ({
+        ok: false,
+        statusCode: 503,
+        html: null,
+        retryAfterSeconds: null,
+        isRateLimited: false,
+        isTransientError: true,
+        errorMessage: "HTTP 503",
+      }),
+    });
+    expect(failedRun.ok).toBe(false);
+    expect(writeCounts["monitoring_logs.insert"]).toBe(3);
+    expect(writeCounts["monitored_dates.update"]).toBe(3);
+
+    const errSnap = await getPublicCalendarSnapshot(instrumentedSupabase);
+    expect(errSnap.monitoringStatus).toBe("ERROR");
+    expect(errSnap.backendOperational).toBe(false);
+    expect(errSnap.lastSuccessfulCheck).toBe(
+      new Date(fixedNowMs + 360_000).toISOString()
+    );
   });
 });

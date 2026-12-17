@@ -16,6 +16,9 @@ import type {
   NotificationStatus,
   ParsedCalendarEntry,
 } from "./types";
+import type { MonitorHeartbeatPayload } from "./monitoring-engine";
+
+const HEARTBEAT_LOCK_KEY = "cisia_cent_home_heartbeat";
 
 export interface DashboardDateItem {
   id: string;
@@ -63,7 +66,60 @@ export interface DashboardSnapshot extends PublicCalendarSnapshot {
   oneTimeStatusReport: OneTimeStatusReportSnapshot;
 }
 
-function buildPublicState(allRows: MonitoredDateRecord[]): PublicCalendarSnapshot {
+function pickLatestIso(...values: Array<string | null | undefined>): string | null {
+  return (
+    values
+      .filter((t): t is string => Boolean(t))
+      .sort((a, b) => b.localeCompare(a))[0] ?? null
+  );
+}
+
+async function readMonitorHeartbeat(
+  supabase: SupabaseClient
+): Promise<MonitorHeartbeatPayload | null> {
+  try {
+    const { data, error } = await supabase
+      .from("monitoring_locks")
+      .select("holder_id, acquired_at, expires_at")
+      .eq("lock_key", HEARTBEAT_LOCK_KEY)
+      .maybeSingle();
+
+    if (error || !data || typeof data.holder_id !== "string") {
+      return null;
+    }
+
+    const parsed = JSON.parse(data.holder_id) as Partial<MonitorHeartbeatPayload>;
+    if (!parsed || typeof parsed.checkedAt !== "string") {
+      return null;
+    }
+
+    return {
+      ok: Boolean(parsed.ok),
+      status: (parsed.status as MonitorHeartbeatPayload["status"]) ?? "UNKNOWN",
+      checkedAt: parsed.checkedAt,
+      lastSuccessfulCheck:
+        typeof parsed.lastSuccessfulCheck === "string"
+          ? parsed.lastSuccessfulCheck
+          : null,
+      nextScheduledCheck:
+        typeof parsed.nextScheduledCheck === "string"
+          ? parsed.nextScheduledCheck
+          : typeof data.expires_at === "string"
+          ? data.expires_at
+          : null,
+      discoveredCount: Number(parsed.discoveredCount ?? 0),
+      changedCount: Number(parsed.changedCount ?? 0),
+      source: parsed.source === "manual" ? "manual" : "cron",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function buildPublicState(
+  allRows: MonitoredDateRecord[],
+  heartbeat: MonitorHeartbeatPayload | null
+): PublicCalendarSnapshot {
   const cfg = getMonitoringConfig();
   const todayIso = getTodayIsoRome();
   const upcomingRows = allRows.filter(
@@ -76,29 +132,37 @@ function buildPublicState(allRows: MonitoredDateRecord[]): PublicCalendarSnapsho
   const errorRow = upcomingRows.find(
     (row) => row.consecutive_failures > 0 || Boolean(row.last_error)
   );
+  const heartbeatFailed =
+    Boolean(heartbeat) &&
+    heartbeat?.ok === false &&
+    (!errorRow ||
+      (heartbeat.checkedAt &&
+        (!errorRow.last_error_at || heartbeat.checkedAt >= errorRow.last_error_at)));
 
   let monitoringStatus: MonitoringServiceState = "ACTIVE";
   if (!isEnabled) {
     monitoringStatus = "PAUSED";
-  } else if (errorRow) {
+  } else if (errorRow || heartbeatFailed) {
     monitoringStatus = "ERROR";
   }
 
-  const latestChecked =
-    upcomingRows
-      .map((r) => r.last_checked_at)
-      .filter((t): t is string => Boolean(t))
-      .sort((a, b) => b.localeCompare(a))[0] ?? null;
+  const latestChecked = pickLatestIso(
+    heartbeat?.checkedAt ?? null,
+    ...upcomingRows.map((r) => r.last_checked_at)
+  );
 
-  const latestSuccess =
-    upcomingRows
-      .map((r) => r.last_successful_check)
-      .filter((t): t is string => Boolean(t))
-      .sort((a, b) => b.localeCompare(a))[0] ?? null;
+  const latestSuccess = pickLatestIso(
+    heartbeat?.lastSuccessfulCheck ?? null,
+    ...upcomingRows.map((r) => r.last_successful_check)
+  );
 
+  const retryScheduledAt = upcomingRows.find((r) => r.next_retry_at)?.next_retry_at;
+  const rowNextScheduled = upcomingRows.find((r) => r.next_scheduled_check)?.next_scheduled_check;
   const nextScheduledCheck = isEnabled
-    ? upcomingRows.find((r) => r.next_retry_at)?.next_retry_at ||
-      upcomingRows.find((r) => r.next_scheduled_check)?.next_scheduled_check ||
+    ? retryScheduledAt ||
+      (heartbeatFailed
+        ? heartbeat?.nextScheduledCheck ?? null
+        : pickLatestIso(heartbeat?.nextScheduledCheck ?? null, rowNextScheduled)) ||
       new Date(Date.now() + cfg.checkIntervalSeconds * 1000).toISOString()
     : null;
 
@@ -118,6 +182,16 @@ function buildPublicState(allRows: MonitoredDateRecord[]): PublicCalendarSnapsho
         ? row.matched_seats
         : null;
 
+    const rowCheckedAt =
+      row.current_status !== "NOT_LISTED" &&
+      row.consecutive_failures === 0 &&
+      !row.last_error
+        ? pickLatestIso(
+            row.last_checked_at ?? row.last_successful_check,
+            heartbeat?.lastSuccessfulCheck ?? null
+          )
+        : row.last_checked_at ?? row.last_successful_check;
+
     return {
       id: row.id,
       dateIso: row.date,
@@ -128,14 +202,14 @@ function buildPublicState(allRows: MonitoredDateRecord[]): PublicCalendarSnapsho
       bookingDeadlineDisplay: row.matched_booking_deadline
         ? formatIsoToDdmmyyyy(row.matched_booking_deadline)
         : null,
-      lastCheckedAt: row.last_checked_at ?? row.last_successful_check,
+      lastCheckedAt: rowCheckedAt,
       entries,
     };
   });
 
   return {
     monitoringStatus,
-    backendOperational: !errorRow,
+    backendOperational: !errorRow && !heartbeatFailed,
     isEnabled,
     checkIntervalSeconds: cfg.checkIntervalSeconds,
     lastCheckedAt: latestChecked,
@@ -161,7 +235,8 @@ export async function getPublicCalendarSnapshot(
     throw new Error(`Failed to load monitored_dates: ${error.message}`);
   }
 
-  return buildPublicState((rowsData ?? []) as MonitoredDateRecord[]);
+  const heartbeat = await readMonitorHeartbeat(supabase);
+  return buildPublicState((rowsData ?? []) as MonitoredDateRecord[], heartbeat);
 }
 
 export async function getDashboardSnapshot(
@@ -184,7 +259,8 @@ export async function getDashboardSnapshot(
   const upcomingRows = allRows.filter(
     (row) => row.date >= todayIso && isWithinMonitoredDateRange(row.date)
   );
-  const publicState = buildPublicState(allRows);
+  const heartbeat = await readMonitorHeartbeat(supabase);
+  const publicState = buildPublicState(allRows, heartbeat);
   const errorRow = upcomingRows.find(
     (row) => row.consecutive_failures > 0 || Boolean(row.last_error)
   );

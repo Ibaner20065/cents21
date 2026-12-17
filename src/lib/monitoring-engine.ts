@@ -20,9 +20,150 @@ import type {
   AvailabilityStatus,
   CalendarFetchResult,
   MonitoredDateRecord,
+  MonitoringRunStatus,
+  ParsedCalendarEntry,
 } from "./types";
 
 const MONITOR_LOCK_KEY = "cisia_cent_home_monitor";
+const HEARTBEAT_LOCK_KEY = "cisia_cent_home_heartbeat";
+
+export interface MonitorHeartbeatPayload {
+  ok: boolean;
+  status: MonitoringRunStatus;
+  checkedAt: string;
+  lastSuccessfulCheck: string | null;
+  nextScheduledCheck: string | null;
+  discoveredCount: number;
+  changedCount: number;
+  source: "cron" | "manual";
+}
+
+function areEntriesEqual(
+  a: ParsedCalendarEntry[] | null | undefined,
+  b: ParsedCalendarEntry[]
+): boolean {
+  const listA = Array.isArray(a) ? a : [];
+  if (listA.length !== b.length) return false;
+  for (let i = 0; i < listA.length; i += 1) {
+    const x = listA[i];
+    const y = b[i];
+    if (
+      x.format !== y.format ||
+      x.university !== y.university ||
+      x.region !== y.region ||
+      x.city !== y.city ||
+      x.bookingDeadlineRaw !== y.bookingDeadlineRaw ||
+      (x.bookingDeadlineIso ?? null) !== (y.bookingDeadlineIso ?? null) ||
+      x.seatsRaw !== y.seatsRaw ||
+      (x.seatsCount ?? null) !== (y.seatsCount ?? null) ||
+      x.stateRaw !== y.stateRaw ||
+      x.availability !== y.availability ||
+      x.dateRaw !== y.dateRaw ||
+      x.dateIso !== y.dateIso
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function hasMonitoredRowChanged(params: {
+  existing: MonitoredDateRecord;
+  newStatus: AvailabilityStatus;
+  universitiesText: string | null;
+  matchedSeats: string | null;
+  matchedDeadline: string | null;
+  matchedRawState: string | null;
+  entries: ParsedCalendarEntry[];
+  parseError: string | null;
+}): boolean {
+  const {
+    existing,
+    newStatus,
+    universitiesText,
+    matchedSeats,
+    matchedDeadline,
+    matchedRawState,
+    entries,
+    parseError,
+  } = params;
+
+  return (
+    existing.current_status !== newStatus ||
+    (existing.matched_university ?? null) !== universitiesText ||
+    (existing.matched_seats ?? null) !== matchedSeats ||
+    (existing.matched_booking_deadline ?? null) !== matchedDeadline ||
+    (existing.matched_raw_state ?? null) !== matchedRawState ||
+    !areEntriesEqual(existing.matched_entries, entries) ||
+    existing.consecutive_failures !== 0 ||
+    (existing.next_retry_at ?? null) !== null ||
+    (existing.last_error ?? null) !== parseError ||
+    Boolean(existing.last_error_at) !== Boolean(parseError) ||
+    (newStatus !== "UNKNOWN" && existing.last_successful_check === null)
+  );
+}
+
+function pickLatestIso(...values: Array<string | null | undefined>): string | null {
+  return (
+    values
+      .filter((v): v is string => typeof v === "string" && v.length > 0)
+      .sort((a, b) => b.localeCompare(a))[0] ?? null
+  );
+}
+
+async function readHeartbeatLastSuccessIso(
+  supabase: SupabaseClient
+): Promise<string | null> {
+  try {
+    const { data, error } = await supabase
+      .from("monitoring_locks")
+      .select("holder_id")
+      .eq("lock_key", HEARTBEAT_LOCK_KEY)
+      .maybeSingle();
+
+    if (error || !data || typeof data.holder_id !== "string") {
+      return null;
+    }
+
+    const parsed = JSON.parse(data.holder_id) as { lastSuccessfulCheck?: unknown };
+    return typeof parsed.lastSuccessfulCheck === "string"
+      ? parsed.lastSuccessfulCheck
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function writeMonitorHeartbeat(
+  supabase: SupabaseClient,
+  payload: MonitorHeartbeatPayload
+): Promise<void> {
+  try {
+    const expiresAt =
+      payload.nextScheduledCheck ??
+      new Date(Date.parse(payload.checkedAt) + 120_000).toISOString();
+
+    const { error } = await supabase.from("monitoring_locks").upsert(
+      {
+        lock_key: HEARTBEAT_LOCK_KEY,
+        holder_id: JSON.stringify(payload),
+        acquired_at: payload.checkedAt,
+        expires_at: expiresAt,
+      },
+      { onConflict: "lock_key" }
+    );
+
+    if (error) {
+      console.warn("[monitor] heartbeat_write_skipped", {
+        reason: error.message,
+      });
+    }
+  } catch {
+    console.warn("[monitor] heartbeat_write_skipped", {
+      reason: "unexpected_error",
+    });
+  }
+}
 
 function sleep(ms: number): Promise<void> {
   if (ms <= 0) return Promise.resolve();
@@ -106,7 +247,7 @@ export async function runMonitoringCheck(params: {
     {
       p_lock_key: MONITOR_LOCK_KEY,
       p_holder_id: holderId,
-      p_ttl_seconds: 120,
+      p_ttl_seconds: 90,
     }
   );
 
@@ -167,6 +308,9 @@ export async function runMonitoringCheck(params: {
     const nextScheduledIso = new Date(
       nowMs + cfg.checkIntervalSeconds * 1000
     ).toISOString();
+    const priorSuccessIso = pickLatestIso(
+      ...upcomingExisting.map((r) => r.last_successful_check)
+    );
 
     // Fetch calendar with 1 bounded transient retry (never on 429 rate limits).
     let fetchResult = await fetchCalendar(cfg.calendarUrl);
@@ -182,6 +326,7 @@ export async function runMonitoringCheck(params: {
     // Handle fetch / network / HTTP / rate-limit failure: preserve last known availability state.
     if (!fetchResult.ok || !fetchResult.html) {
       const errMsg = fetchResult.errorMessage || "Calendar fetch failed.";
+      let earliestBackoffIso = nextScheduledIso;
 
       for (const row of upcomingExisting) {
         const nextFailures = row.consecutive_failures + 1;
@@ -191,6 +336,7 @@ export async function runMonitoringCheck(params: {
           cfg.checkIntervalSeconds,
           nowMs
         );
+        earliestBackoffIso = nextRetryAt;
 
         await supabase.from("monitoring_logs").insert({
           monitored_date_id: row.id,
@@ -212,6 +358,40 @@ export async function runMonitoringCheck(params: {
           .eq("id", row.id);
       }
 
+      if (upcomingExisting.length === 0) {
+        earliestBackoffIso = computeFailureBackoffIso(
+          1,
+          fetchResult.retryAfterSeconds,
+          cfg.checkIntervalSeconds,
+          nowMs
+        );
+      }
+
+      console.error("[monitor] run_failed", {
+        source,
+        status: "FAILED",
+        statusCode: fetchResult.statusCode,
+        upcomingCount: upcomingExisting.length,
+        checkedAt: nowIso,
+        nextScheduledCheck: earliestBackoffIso,
+      });
+
+      const preservedSuccessIso = pickLatestIso(
+        priorSuccessIso,
+        await readHeartbeatLastSuccessIso(supabase)
+      );
+
+      await writeMonitorHeartbeat(supabase, {
+        ok: false,
+        status: "FAILED",
+        checkedAt: nowIso,
+        lastSuccessfulCheck: preservedSuccessIso,
+        nextScheduledCheck: earliestBackoffIso,
+        discoveredCount: upcomingExisting.length,
+        changedCount: upcomingExisting.length,
+        source,
+      });
+
       return {
         ok: false,
         status: "FAILED",
@@ -230,8 +410,20 @@ export async function runMonitoringCheck(params: {
       const rawError =
         discovery.errorMessage ||
         (!parsed.ok ? parsed.errorMessage : "Calendar structure invalid.");
+      let changedCount = 0;
 
       for (const row of upcomingExisting) {
+        const parseStateChanged =
+          row.current_status !== "UNKNOWN" ||
+          row.consecutive_failures !== 0 ||
+          (row.next_retry_at ?? null) !== null ||
+          (row.last_error ?? null) !== rawError;
+
+        if (!parseStateChanged) {
+          continue;
+        }
+
+        changedCount += 1;
         await supabase.from("monitoring_logs").insert({
           monitored_date_id: row.id,
           status: "UNKNOWN",
@@ -256,6 +448,31 @@ export async function runMonitoringCheck(params: {
           .eq("id", row.id);
       }
 
+      console.warn("[monitor] parse_unknown", {
+        source,
+        status: "UNKNOWN",
+        errorCode: parsed.ok ? "DISCOVERY_FAILED" : parsed.errorCode,
+        changedCount,
+        checkedAt: nowIso,
+        nextScheduledCheck: nextScheduledIso,
+      });
+
+      const preservedSuccessIso = pickLatestIso(
+        priorSuccessIso,
+        await readHeartbeatLastSuccessIso(supabase)
+      );
+
+      await writeMonitorHeartbeat(supabase, {
+        ok: true,
+        status: "UNKNOWN",
+        checkedAt: nowIso,
+        lastSuccessfulCheck: preservedSuccessIso,
+        nextScheduledCheck: nextScheduledIso,
+        discoveredCount: upcomingExisting.length,
+        changedCount,
+        source,
+      });
+
       return {
         ok: true,
         status: "UNKNOWN",
@@ -273,16 +490,37 @@ export async function runMonitoringCheck(params: {
 
     const discoveredDatesSet = new Set<string>();
     let transitionsTriggered = 0;
+    let changedCount = 0;
 
     for (const item of discovery.dates) {
       discoveredDatesSet.add(item.dateIso);
       const existing = existingByDate.get(item.dateIso);
       const universitiesText = item.universities.join(" • ") || null;
+      const matchedSeats = item.seatsSummary ?? item.primaryEntry.seatsRaw ?? null;
+      const matchedDeadline = item.bookingDeadlineIso ?? null;
+      const matchedRawState = item.primaryEntry.stateRaw ?? null;
+      const parseErr = item.parseError ?? null;
 
       if (existing) {
         const previousStatus = existing.current_status;
         const newStatus = item.status;
 
+        const rowChanged = hasMonitoredRowChanged({
+          existing,
+          newStatus,
+          universitiesText,
+          matchedSeats,
+          matchedDeadline,
+          matchedRawState,
+          entries: item.entries,
+          parseError: parseErr,
+        });
+
+        if (!rowChanged) {
+          continue;
+        }
+
+        changedCount += 1;
         let shouldAlert = false;
         if (newStatus === "AVAILABLE" && previousStatus !== "AVAILABLE") {
           if (previousStatus === "UNKNOWN") {
@@ -299,17 +537,17 @@ export async function runMonitoringCheck(params: {
           .update({
             current_status: newStatus,
             matched_university: universitiesText,
-            matched_seats: item.seatsSummary ?? item.primaryEntry.seatsRaw ?? null,
-            matched_booking_deadline: item.bookingDeadlineIso,
-            matched_raw_state: item.primaryEntry.stateRaw,
+            matched_seats: matchedSeats,
+            matched_booking_deadline: matchedDeadline,
+            matched_raw_state: matchedRawState,
             matched_entries: item.entries,
             last_successful_check: item.status === "UNKNOWN" ? existing.last_successful_check : nowIso,
             last_checked_at: nowIso,
             next_scheduled_check: nextScheduledIso,
             consecutive_failures: 0,
             next_retry_at: null,
-            last_error: item.parseError ?? null,
-            last_error_at: item.parseError ? nowIso : null,
+            last_error: parseErr,
+            last_error_at: parseErr ? nowIso : null,
           })
           .eq("id", existing.id);
 
@@ -327,7 +565,7 @@ export async function runMonitoringCheck(params: {
           monitored_date_id: existing.id,
           status: newStatus,
           response_code: fetchResult.statusCode,
-          error_message: item.parseError ?? null,
+          error_message: parseErr,
           details: {
             universities: item.universities,
             seats: item.seatsSummary,
@@ -372,6 +610,7 @@ export async function runMonitoringCheck(params: {
         }
       } else {
         // Newly announced upcoming CEnT@HOME date
+        changedCount += 1;
         const { data: inserted, error: insertErr } = await supabase
           .from("monitored_dates")
           .insert({
@@ -454,6 +693,22 @@ export async function runMonitoringCheck(params: {
     for (const row of upcomingExisting) {
       if (discoveredDatesSet.has(row.date)) continue;
 
+      const alreadyNotListed =
+        row.current_status === "NOT_LISTED" &&
+        (row.matched_university ?? null) === null &&
+        (row.matched_seats ?? null) === null &&
+        (row.matched_booking_deadline ?? null) === null &&
+        (row.matched_raw_state ?? null) === null &&
+        (!Array.isArray(row.matched_entries) || row.matched_entries.length === 0) &&
+        row.consecutive_failures === 0 &&
+        (row.next_retry_at ?? null) === null &&
+        (row.last_error ?? null) === null &&
+        (row.last_error_at ?? null) === null &&
+        row.last_successful_check !== null;
+
+      if (alreadyNotListed) continue;
+
+      changedCount += 1;
       await supabase
         .from("monitored_dates")
         .update({
@@ -498,6 +753,32 @@ export async function runMonitoringCheck(params: {
       : discovery.dates.length > 0
       ? discovery.dates[0].status
       : "NOT_LISTED";
+
+    const latestSuccessIso =
+      overallStatus === "UNKNOWN"
+        ? pickLatestIso(priorSuccessIso, await readHeartbeatLastSuccessIso(supabase))
+        : nowIso;
+
+    console.info("[monitor] run_completed", {
+      source,
+      status: overallStatus,
+      discoveredCount: discovery.dates.length,
+      changedCount,
+      transitionsTriggered,
+      checkedAt: nowIso,
+      nextScheduledCheck: nextScheduledIso,
+    });
+
+    await writeMonitorHeartbeat(supabase, {
+      ok: true,
+      status: overallStatus,
+      checkedAt: nowIso,
+      lastSuccessfulCheck: latestSuccessIso,
+      nextScheduledCheck: nextScheduledIso,
+      discoveredCount: discovery.dates.length,
+      changedCount,
+      source,
+    });
 
     return {
       ok: true,

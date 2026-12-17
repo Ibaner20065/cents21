@@ -12,6 +12,7 @@ export interface MockDbState {
   availability_events: Row[];
   notification_logs: Row[];
   one_time_status_reports: Row[];
+  monitoring_locks: Row[];
   locks: Map<string, { holderId: string; expiresAt: number }>;
   failTable: string | null;
 }
@@ -29,6 +30,7 @@ export function createMockSupabase(initial?: Partial<MockDbState>): {
     availability_events: initial?.availability_events ?? [],
     notification_logs: initial?.notification_logs ?? [],
     one_time_status_reports: initial?.one_time_status_reports ?? [],
+    monitoring_locks: initial?.monitoring_locks ?? [],
     locks: initial?.locks ?? new Map(),
     failTable: initial?.failTable ?? null,
   };
@@ -42,6 +44,7 @@ export function createMockSupabase(initial?: Partial<MockDbState>): {
     if (name === "availability_events") return state.availability_events;
     if (name === "notification_logs") return state.notification_logs;
     if (name === "one_time_status_reports") return state.one_time_status_reports;
+    if (name === "monitoring_locks") return state.monitoring_locks;
     throw new Error(`Unknown mock table: ${name}`);
   }
 

@@ -1,6 +1,6 @@
 # CEnT@HOME Availability Monitor
 
-Private, mobile-first Next.js application that automatically discovers and monitors **CISIA `CEnT@HOME` dates from 10/01/2027 to 31/01/2027** (excluding `CENT@UNI`) every 10 minutes and dispatches one Fast2SMS availability alert per active recipient when a date transitions to `AVAILABLE`.
+Private, mobile-first Next.js application that automatically discovers and monitors **CISIA `CEnT@HOME` dates from 10/01/2027 to 31/01/2027** (excluding `CENT@UNI`) every 2 minutes and dispatches one Fast2SMS availability alert per active recipient when a date transitions to `AVAILABLE`.
 
 ## Verified Calendar Source
 
@@ -49,15 +49,15 @@ Copy `.env.example` to `.env.local` for local runs and configure the same variab
 - `LOGIN_LOCKOUT_SECONDS` (default `900`)
 - `ADMIN_PHONE_NUMBERS` (optional comma-separated E.164 admin filter for test notifications)
 - `CISIA_CALENDAR_URL` (defaults to `https://testcisia.it/calendario.php?tolc=cents&l=gb&lingua=inglese`)
-- `CHECK_INTERVAL_SECONDS` (default `600` = 10 minutes)
+- `CHECK_INTERVAL_SECONDS` (default `120` = 2 minutes)
 
-## 5. Production Deployment & Permanent 10-Minute Scheduler
+## 5. Production Deployment & Permanent 2-Minute Scheduler
 
-1. Deploy this project to Vercel with all environment variables configured (including `CHECK_INTERVAL_SECONDS=600` and `CRON_SECRET`).
+1. Deploy this project to Vercel with all environment variables configured (including `CHECK_INTERVAL_SECONDS=120` and `CRON_SECRET`).
 2. [`vercel.json`](vercel.json) intentionally defines no Vercel Cron jobs (`{}`) because Vercel Hobby plans reject sub-daily cron schedules.
 3. `/api/cron/check` remains active and protected by `Authorization: Bearer <CRON_SECRET>` (or `x-cron-secret`).
-4. To run checks every 10 minutes on Vercel Hobby, configure an external scheduler (after deployment succeeds) to send `GET` or `POST` requests every 10 minutes to `https://<your-production-domain>/api/cron/check` with header `Authorization: Bearer <CRON_SECRET>`.
-   - *(If you later upgrade to Vercel Pro, you may optionally add a `*/10 * * * *` cron in `vercel.json`.)*
+4. To run checks every 2 minutes on Vercel Hobby, configure an external scheduler (after deployment succeeds) to send `GET` or `POST` requests every 2 minutes to `https://<your-production-domain>/api/cron/check` with header `Authorization: Bearer <CRON_SECRET>`.
+   - *(If you later upgrade to Vercel Pro, you may optionally add a `*/2 * * * *` cron in `vercel.json`.)*
 
 ## 6. Local Verification
 
