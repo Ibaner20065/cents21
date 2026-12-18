@@ -1,6 +1,21 @@
 const DDMMYYYY_RE = /^(\d{2})\/(\d{2})\/(\d{4})$/;
 const ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
+const MONTH_ABBR_EN = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
+
 export const MONITORED_DATE_START_ISO = "2027-01-10";
 export const MONITORED_DATE_END_ISO = "2027-01-31";
 
@@ -69,6 +84,21 @@ export function formatIsoToDdmmyyyy(isoDate: string): string {
   const match = ISO_DATE_RE.exec(isoDate.trim());
   if (!match) return isoDate;
   return `${match[3]}/${match[2]}/${match[1]}`;
+}
+
+/**
+ * Formats an ISO 8601 date (YYYY-MM-DD) into "DD MMM" format (e.g. "12 Jan").
+ */
+export function formatIsoToDdMmm(isoDate: string): string {
+  const match = ISO_DATE_RE.exec(isoDate.trim());
+  if (!match) return isoDate;
+  const year = Number.parseInt(match[1], 10);
+  const month = Number.parseInt(match[2], 10);
+  const day = Number.parseInt(match[3], 10);
+  if (!isValidCalendarDate(year, month, day)) {
+    return isoDate;
+  }
+  return `${match[3]} ${MONTH_ABBR_EN[month - 1]}`;
 }
 
 /**

@@ -1,14 +1,132 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { formatIsoToDdmmyyyy, isWithinMonitoredDateRange } from "./dates";
+import { formatIsoToDdMmm, isWithinMonitoredDateRange } from "./dates";
 import { getMonitoringConfig } from "./env";
 import { sendAvailabilitySms, type SmsSender } from "./sms";
-import type { NotificationStatus } from "./types";
+import type { NotificationStatus, ParsedCalendarEntry } from "./types";
 
-export function buildAlertMessages(targetDateIso: string): [string] {
-  const displayDate = formatIsoToDdmmyyyy(targetDateIso);
-  return [
-    `CEnT@HOME ALERT: January 2027 CEnT@HOME slots are now AVAILABLE for ${displayDate}. Open the official CISIA platform to book immediately.`,
-  ];
+const GSM7_BASIC_CHARS = new Set(
+  "@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà"
+);
+const GSM7_EXT_CHARS = new Set("^{}\\[~]|€");
+
+export function inspectGsm7Text(text: string): {
+  isGsm7: boolean;
+  septets: number;
+  segments: number;
+} {
+  let septets = 0;
+  let isGsm7 = true;
+  for (const ch of text) {
+    if (GSM7_BASIC_CHARS.has(ch)) {
+      septets += 1;
+    } else if (GSM7_EXT_CHARS.has(ch)) {
+      septets += 2;
+    } else {
+      isGsm7 = false;
+      septets += 1;
+    }
+  }
+  const segments = isGsm7
+    ? septets <= 160
+      ? 1
+      : Math.ceil(septets / 153)
+    : text.length <= 70
+    ? 1
+    : Math.ceil(text.length / 67);
+  return { isGsm7, septets, segments };
+}
+
+function sanitizeToGsm7(value: string): string {
+  let out = "";
+  for (const ch of value) {
+    if (GSM7_BASIC_CHARS.has(ch) || GSM7_EXT_CHARS.has(ch)) {
+      out += ch;
+      continue;
+    }
+    const folded = ch
+      .replace(/[’‘]/g, "'")
+      .replace(/[“”]/g, '"')
+      .replace(/[–—]/g, "-")
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "");
+    for (const f of folded) {
+      if (GSM7_BASIC_CHARS.has(f) || GSM7_EXT_CHARS.has(f)) {
+        out += f;
+      }
+    }
+  }
+  return out.replace(/\s+/g, " ").trim();
+}
+
+function formatCityForSms(rawCity: string | null | undefined): string {
+  const cleaned = sanitizeToGsm7(rawCity ?? "");
+  if (!cleaned) return "CISIA";
+
+  const lettersOnly = cleaned.replace(/[^A-Za-zÀ-ÖØ-öø-ÿ]/g, "");
+  const isAllUpper =
+    lettersOnly.length > 0 && lettersOnly === lettersOnly.toUpperCase();
+
+  if (!isAllUpper) {
+    return cleaned;
+  }
+
+  return cleaned.replace(/[A-Za-zÀ-ÖØ-öø-ÿ]+/g, (word) => {
+    const first = word.charAt(0).toUpperCase();
+    const rest = word.slice(1).toLowerCase();
+    return `${first}${rest}`;
+  });
+}
+
+function formatSeatsForSms(params: {
+  seatsCount?: number | null;
+  seatsRaw?: string | null;
+  seatsSummary?: string | null;
+}): string {
+  if (
+    typeof params.seatsCount === "number" &&
+    Number.isFinite(params.seatsCount) &&
+    params.seatsCount > 0
+  ) {
+    return String(Math.floor(params.seatsCount));
+  }
+
+  const candidate = (params.seatsRaw ?? params.seatsSummary ?? "").trim();
+  if (/^\d+$/.test(candidate)) {
+    const n = Number.parseInt(candidate, 10);
+    if (n > 0) return String(n);
+  }
+
+  return "Unknown";
+}
+
+export interface AlertMessageDetails {
+  matchedSummary?: Partial<ParsedCalendarEntry> | null;
+  city?: string | null;
+  seatsCount?: number | null;
+  seatsRaw?: string | null;
+  seatsSummary?: string | null;
+  university?: string | null;
+}
+
+export function buildAlertMessages(
+  targetDateIso: string,
+  details?: AlertMessageDetails
+): [string] {
+  const citySource =
+    details?.city?.trim() ||
+    details?.matchedSummary?.city?.trim() ||
+    details?.matchedSummary?.university?.trim() ||
+    details?.university?.trim() ||
+    "CISIA";
+  const city = formatCityForSms(citySource);
+  const displayDate = formatIsoToDdMmm(targetDateIso);
+  const seats = formatSeatsForSms({
+    seatsCount: details?.seatsCount ?? details?.matchedSummary?.seatsCount ?? null,
+    seatsRaw: details?.seatsRaw ?? details?.matchedSummary?.seatsRaw ?? null,
+    seatsSummary: details?.seatsSummary ?? null,
+  });
+
+  return [`CEnT@HOME | ${city} | ${displayDate} | Seats: ${seats}`];
 }
 
 function sleep(ms: number): Promise<void> {
@@ -131,6 +249,8 @@ export async function dispatchAlertSequenceForEvent(params: {
   supabase: SupabaseClient;
   eventId: string;
   targetDateIso: string;
+  matchedSummary?: Partial<ParsedCalendarEntry> | null;
+  seatsSummary?: string | null;
   smsSender?: SmsSender;
   delayMs?: number;
   maxRetries?: number;
@@ -145,6 +265,8 @@ export async function dispatchAlertSequenceForEvent(params: {
     supabase,
     eventId,
     targetDateIso,
+    matchedSummary,
+    seatsSummary,
     smsSender = sendAvailabilitySms,
     delayMs = cfg.smsSequenceDelayMs,
     maxRetries = cfg.maxSmsRetries,
@@ -189,7 +311,10 @@ export async function dispatchAlertSequenceForEvent(params: {
     .order("message_number", { ascending: true })
     .order("recipient_phone", { ascending: true });
 
-  const messages = buildAlertMessages(targetDateIso);
+  const messages = buildAlertMessages(targetDateIso, {
+    matchedSummary,
+    seatsSummary,
+  });
   const { sentCount, failedCount } = await processNotificationRows({
     supabase,
     rows: (pendingRows ?? []) as NotificationLogRow[],
@@ -249,22 +374,41 @@ export async function retryDueNotifications(params: {
   for (const [eventId, rows] of byEvent.entries()) {
     const { data: eventRow } = await supabase
       .from("availability_events")
-      .select("id, monitored_date_id, monitored_dates(date)")
+      .select(
+        "id, monitored_date_id, matched_summary, monitored_dates(date, matched_university, matched_seats)"
+      )
       .eq("id", eventId)
       .maybeSingle();
 
     const monitoredDatesRel = eventRow?.monitored_dates as
-      | { date?: string }
-      | { date?: string }[]
+      | {
+          date?: string;
+          matched_university?: string | null;
+          matched_seats?: string | null;
+        }
+      | {
+          date?: string;
+          matched_university?: string | null;
+          matched_seats?: string | null;
+        }[]
       | null
       | undefined;
-    const targetDateIso = Array.isArray(monitoredDatesRel)
-      ? monitoredDatesRel[0]?.date
-      : monitoredDatesRel?.date;
+    const dateRecord = Array.isArray(monitoredDatesRel)
+      ? monitoredDatesRel[0]
+      : monitoredDatesRel;
+    const targetDateIso = dateRecord?.date;
 
     if (!targetDateIso || !isWithinMonitoredDateRange(targetDateIso)) continue;
 
-    const messages = buildAlertMessages(targetDateIso);
+    const matchedSummary =
+      (eventRow?.matched_summary as Partial<ParsedCalendarEntry> | null | undefined) ??
+      null;
+
+    const messages = buildAlertMessages(targetDateIso, {
+      matchedSummary,
+      seatsSummary: dateRecord?.matched_seats ?? null,
+      university: dateRecord?.matched_university ?? null,
+    });
     const res = await processNotificationRows({
       supabase,
       rows,

@@ -5,7 +5,11 @@ import {
 } from "../src/lib/dashboard-data";
 import { getMonitoringConfig } from "../src/lib/env";
 import { runMonitoringCheck } from "../src/lib/monitoring-engine";
-import { dispatchAlertSequenceForEvent } from "../src/lib/notifications";
+import {
+  buildAlertMessages,
+  dispatchAlertSequenceForEvent,
+  inspectGsm7Text,
+} from "../src/lib/notifications";
 import type { CalendarFetchResult } from "../src/lib/types";
 import { createMockSupabase } from "./helpers/mock-supabase";
 
@@ -240,10 +244,12 @@ describe("Multi-date monitoring engine (10/01/2027-31/01/2027), 120s interval, a
       "+919123456789",
       "+919876543210",
     ]);
-    expect(sentMessages[0].body).toContain("January 2027");
-    expect(sentMessages[0].body).toContain("CEnT@HOME");
-    expect(sentMessages[0].body).toContain("25/01/2027");
-    expect(sentMessages[0].body).toContain("official CISIA");
+    expect(sentMessages[0].body).toBe("CEnT@HOME | Padova | 25 Jan | Seats: 10");
+    expect(sentMessages[0].body).not.toMatch(/ALERT|AVAILABLE|Book now|https?:\/\//i);
+    expect(inspectGsm7Text(sentMessages[0].body)).toMatchObject({
+      isGsm7: true,
+      segments: 1,
+    });
 
     // Run 3: 25/01/2027 remains AVAILABLE -> no repeated SMS
     const run3 = await runMonitoringCheck({
@@ -290,8 +296,16 @@ describe("Multi-date monitoring engine (10/01/2027-31/01/2027), 120s interval, a
     });
     expect(run4.transitionsTriggered).toBe(2);
     expect(sentMessages).toHaveLength(6); // 2 recipients x 2 newly available dates
-    expect(sentMessages.slice(2, 4).every((m) => m.body.includes("10/01/2027"))).toBe(true);
-    expect(sentMessages.slice(4, 6).every((m) => m.body.includes("31/01/2027"))).toBe(true);
+    expect(
+      sentMessages
+        .slice(2, 4)
+        .every((m) => m.body === "CEnT@HOME | Verona | 10 Jan | Seats: 5")
+    ).toBe(true);
+    expect(
+      sentMessages
+        .slice(4, 6)
+        .every((m) => m.body === "CEnT@HOME | Pisa | 31 Jan | Seats: 6")
+    ).toBe(true);
 
     // Run 5: 10/01/2027 transitions AVAILABLE -> FULLY_BOOKED (dashboard updated, 0 new alerts)
     const run5 = await runMonitoringCheck({
@@ -457,7 +471,7 @@ describe("Multi-date monitoring engine (10/01/2027-31/01/2027), 120s interval, a
     });
     expect(recoveryRun.transitionsTriggered).toBe(1);
     expect(sentMessages).toHaveLength(2);
-    expect(sentMessages[1]).toContain("31/01/2027");
+    expect(sentMessages[1]).toBe("CEnT@HOME | Pisa | 31 Jan | Seats: 6");
   });
 
   it("never triggers false positive on ambiguous state or missing seats with 0 seats", async () => {
@@ -558,6 +572,7 @@ describe("Multi-date monitoring engine (10/01/2027-31/01/2027), 120s interval, a
     });
 
     const deliveredTo: string[] = [];
+    const deliveredBodies: string[] = [];
 
     await runMonitoringCheck({
       supabase,
@@ -574,11 +589,12 @@ describe("Multi-date monitoring engine (10/01/2027-31/01/2027), 120s interval, a
         isTransientError: false,
         errorMessage: null,
       }),
-      smsSender: async (to) => {
+      smsSender: async (to, body) => {
         if (to === "+919123456789" && !deliveredTo.includes("retry")) {
           return { ok: false, messageId: null, errorMessage: "Fast2SMS 503" };
         }
         deliveredTo.push(to);
+        deliveredBodies.push(body);
         return { ok: true, messageId: `sid-${deliveredTo.length}`, errorMessage: null };
       },
     });
@@ -601,13 +617,18 @@ describe("Multi-date monitoring engine (10/01/2027-31/01/2027), 120s interval, a
         isTransientError: false,
         errorMessage: null,
       }),
-      smsSender: async (to) => {
+      smsSender: async (to, body) => {
         deliveredTo.push(to);
+        deliveredBodies.push(body);
         return { ok: true, messageId: "sid-retry-2", errorMessage: null };
       },
     });
 
     expect(deliveredTo).toEqual(["+919876543210", "+919123456789"]);
+    expect(deliveredBodies).toEqual([
+      "CEnT@HOME | Roma | 12 Jan | Seats: 4",
+      "CEnT@HOME | Roma | 12 Jan | Seats: 4",
+    ]);
     expect(state.availability_events[0].notification_status).toBe("sent");
   });
 
@@ -885,5 +906,32 @@ describe("Multi-date monitoring engine (10/01/2027-31/01/2027), 120s interval, a
     expect(errSnap.lastSuccessfulCheck).toBe(
       new Date(fixedNowMs + 360_000).toISOString()
     );
+  });
+
+  it("formats compact GSM-7 SMS messages with DD MMM dates and Unknown seat fallback", () => {
+    const [exact] = buildAlertMessages("2027-01-12", {
+      city: "MILANO",
+      seatsCount: 5,
+    });
+    expect(exact).toBe("CEnT@HOME | Milano | 12 Jan | Seats: 5");
+    expect(exact.length).toBe(38);
+    expect(exact).not.toMatch(/ALERT|AVAILABLE|Book now|https?:\/\//i);
+    expect(inspectGsm7Text(exact)).toEqual({
+      isGsm7: true,
+      septets: 41,
+      segments: 1,
+    });
+
+    const [unknownSeats] = buildAlertMessages("2027-01-12", {
+      city: "FORLÌ",
+      seatsCount: null,
+      seatsRaw: "---",
+    });
+    expect(unknownSeats).toBe("CEnT@HOME | Forli | 12 Jan | Seats: Unknown");
+    expect(unknownSeats.length).toBeLessThan(160);
+    expect(inspectGsm7Text(unknownSeats)).toMatchObject({
+      isGsm7: true,
+      segments: 1,
+    });
   });
 });

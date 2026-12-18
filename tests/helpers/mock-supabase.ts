@@ -136,7 +136,7 @@ export function createMockSupabase(initial?: Partial<MockDbState>): {
         rows = rows.slice(0, limitCount);
       }
 
-      // Join helper for availability_events -> monitored_dates(date)
+      // Join helper for availability_events -> monitored_dates(date, matched_university, matched_seats)
       if (tableName === "availability_events") {
         rows = rows.map((r) => {
           const md = state.monitored_dates.find(
@@ -144,7 +144,13 @@ export function createMockSupabase(initial?: Partial<MockDbState>): {
           );
           return {
             ...r,
-            monitored_dates: md ? { date: md.date } : null,
+            monitored_dates: md
+              ? {
+                  date: md.date,
+                  matched_university: md.matched_university ?? null,
+                  matched_seats: md.matched_seats ?? null,
+                }
+              : null,
           };
         });
       }
